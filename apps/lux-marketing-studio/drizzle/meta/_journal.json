@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1795565032093,
+      "tag": "0000_nervous_blob",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795582859595,
+      "tag": "0001_magenta_fabian_cortez",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795708480973,
+      "tag": "0002_absurd_triton",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1795713085487,
+      "tag": "0003_material_falcon",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1795719494369,
+      "tag": "0004_purple_carmella_unuscione",
+      "breakpoints": true
+    }
+  ]
+}

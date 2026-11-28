@@ -1,0 +1,2 @@
+import fs from 'node:fs/promises';
+let html=await fs.readFile('lib/marketing.html','utf8');const client=await fs.readFile('lib/marketing-ops-client.js','utf8');html=html.replace(/\/\* OPS START \*\/[\s\S]*?\/\* OPS END \*\//,'/* OPS START */\n'+client+'\n/* OPS END */');await fs.writeFile('lib/marketing.html',html);await fs.writeFile('lib/marketing-html.ts','export default '+JSON.stringify(html)+';\n');

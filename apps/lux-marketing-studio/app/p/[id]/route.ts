@@ -1,0 +1,1 @@
+import {record} from '../../../lib/marketing';import {landing} from '../../../lib/marketing-landing';export async function GET(req:Request){const p=await record(new URL(req.url).pathname.split('/').pop()!);return p?.kind==='campaign'?landing(req,p):new Response('Not found',{status:404})}
