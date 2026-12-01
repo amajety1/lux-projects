@@ -2,6 +2,19 @@
 
 Updated December 1, 2026. The Yelp app source matches production version 34, source commit `883d3d30d929d329c02107ec7a7cf7ea961efb5e`, except for the public-package exclusions listed below. Social and Marketing Studio source is included alongside it.
 
+## Current automation state — paused December 1
+
+The owner requested a pause while another coding agent simplifies the integration. Both automatic reply Zaps were turned **off** and their off states were observed in Zapier:
+
+- `387021230` — Lux Yelp AI — Customer Replies (published version 7).
+- `387737711` — Lux Yelp AI — New Leads (previously recorded published version 2).
+
+The separate inbox sync and human-reply workflows were left enabled. Turning the automatic Zaps off does not establish that previously running jobs were canceled; no jobs were replayed or tested during this change.
+
+**The simplified replacement has not been published.** The editor did not persist the attempted adapter-field edit. No backend implementation or deployment was changed. The existing backend uses `POST /api/agent-run` with separate `prepare`, `authorize`, and `finish` operations; `respond` is not currently implemented.
+
+Requested next change: keep Zapier as transport only. Forward the Yelp event and lead details to one authenticated backend operation, forward only the backend-authorized reply to Yelp, then report the actual Yelp delivery result to the backend. Move preparation and pre-send authorization into that single backend operation while retaining duplicate prevention, human ownership holds, and delivery state. Keep the workflows off until the owner authorizes activation. Preserve the existing separate manual-reply and inbox-sync paths.
+
 ## Start here
 
 Work in `apps/lux-yelp-dashboard`. Use Node 22.13+ and npm. Run `npm ci`, `npx tsc --noEmit --incremental false`, and `node --test tests/*.test.mjs`. The focused chat checks are `node --test tests/chat-messages.test.mjs tests/inbox-navigation.test.mjs`. Run `npm run dev` for a local preview; integration routes also require isolated Cloudflare D1 bindings and runtime secrets. Do not use production credentials for local tests.
