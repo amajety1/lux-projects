@@ -1,0 +1,1 @@
+export default "<!doctype html><meta charset=\"utf-8\"><title>Private review data excluded</title><h1>Private review data excluded</h1><p>The production incident report contains customer conversations and is not distributed with this source package.</p><a href=\"/\">Open the inbox</a>";

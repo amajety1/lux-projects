@@ -29,6 +29,13 @@
       "when": 1795713085487,
       "tag": "0003_material_falcon",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796005216804,
+      "tag": "0004_daily_ma_gnuci",
+      "breakpoints": true
     }
   ]
 }

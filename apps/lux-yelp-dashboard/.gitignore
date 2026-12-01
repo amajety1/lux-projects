@@ -43,3 +43,7 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Python local test artifacts
+__pycache__/
+*.pyc

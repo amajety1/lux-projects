@@ -7,3 +7,4 @@ export const loginAttempts = sqliteTable("login_attempts", { key: text("key").pr
 export const proposals = sqliteTable("proposals", { id: text("id").primaryKey(), value: text("value").notNull(), revision: text("revision").notNull() });
 export const socialPosts = sqliteTable("social_posts", { id: text("id").primaryKey(), value: text("value").notNull(), revision: text("revision").notNull(), state: text("state").notNull() });
 export const socialMedia = sqliteTable("social_media", { id: text("id").primaryKey(), value: text("value").notNull() });
+export const attentionQueue = sqliteTable("attention_queue", { id: text("id").primaryKey(), value: text("value").notNull(), revision: text("revision").notNull() });

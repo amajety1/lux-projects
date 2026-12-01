@@ -23,8 +23,9 @@ Live: https://lux-marketing-studio.aniketmaj21.chatgpt.site
 ### Yelp Review Dashboard
 `apps/lux-yelp-dashboard`
 
-Conversation review, synthetic evaluation examples, feedback and proposed-fix review. This is the dashboard source, not an export of the live Zapier automation. Feedback alone does not automatically retrain or deploy the agent. The 100 bundled evaluations are simulated conversations, not customer records. Some social/review modules are shared historical code from the original combined app.
+Current Yelp inbox and backend source, updated December 1, 2026 from deployed version 34. Includes real-conversation navigation, message history reconciliation, timestamps, review queue, feedback, AI draft generation, agent runtime, inbound sync and manual-reply relay. The separately configured Zapier workflows are not exported. Feedback alone does not automatically retrain or deploy the agent. The bundled evaluation examples are synthetic. The private incident report is replaced with a placeholder.
 
+Start with [HANDOFF.md](HANDOFF.md) for the current architecture, recent fixes, known gaps, and key files.
 Live: https://lux-yelp-review.aniketmaj21.chatgpt.site
 
 ## Review and testing
