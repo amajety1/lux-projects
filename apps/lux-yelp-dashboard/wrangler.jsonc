@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lux-yelp-dashboard",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "keep_vars": true,
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "lux-yelp-dashboard",
+    "database_id": "11a90bac-376c-46a6-8fe8-7135993d557e",
+    "migrations_dir": "drizzle"
+  }],
+  "vars": {
+    "YELP_AGENT_MODE": "test",
+    "YELP_REPLY_MODE": "test",
+    "YELP_INBOUND_CONNECTED": "false"
+  }
+}

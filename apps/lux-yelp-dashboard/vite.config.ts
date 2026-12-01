@@ -43,6 +43,21 @@ export default defineConfig(async ({ command }) => {
   // Wrangler snapshots its log path while the Cloudflare plugin is imported.
   const { cloudflare } = await import("@cloudflare/vite-plugin");
 
+  // The standalone deployment uses this account's real D1 binding. Keep the
+  // original Sites build path available for the existing hosted deployment.
+  if (process.env.LUX_CLOUDFLARE === "1") {
+    return {
+      plugins: [
+        vinext(),
+        cloudflare({
+          configPath: "wrangler.jsonc",
+          viteEnvironment: { name: "rsc", childEnvironments: ["ssr"] },
+          inspectorPort: false,
+        }),
+      ],
+    };
+  }
+
   return {
     server: {
       ...(managedLinux
