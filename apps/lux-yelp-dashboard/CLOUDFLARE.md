@@ -18,7 +18,7 @@ configuration without changing the original Sites build. The emitted Worker
 configuration lives at `dist/server/wrangler.json`.
 
 Store secrets in Cloudflare Worker settings, never in GitHub or build variables:
-`LOGIN_USERNAME`, `LOGIN_PASSWORD_HASH`, `LOGIN_SALT`, `GHL_TOKEN`, and `HF_TOKEN`.
+`LOGIN_USERNAME`, `LOGIN_PASSWORD_HASH`, `LOGIN_SALT`, `GHL_TOKEN`, and `OPENAI_API_KEY`.
 The password hash uses PBKDF2-SHA256 with 100,000 iterations and a 32-byte output.
 Deployments preserve existing runtime secrets.
 
@@ -43,8 +43,7 @@ after the new deployment is accepted. The original site stays available.
 
 The database snapshot contains 11 live conversations, one test conversation,
 feedback, 11 review queue items, and one proposal. Login and the GHL credential
-are configured as Worker secrets. `HF_TOKEN` still needs to be set: Sites does
-not export secret values and the saved local Hugging Face token is no longer
-valid. AI draft generation and the test assistant therefore remain disconnected
-on this new deployment. Yelp inbound webhooks and delivery still target the
+are configured as Worker secrets. Generate AI Draft reads `OPENAI_API_KEY`
+and the pricing notes. The test assistant still expects the old Hugging Face
+token, so that page stays disconnected. Yelp inbound webhooks and delivery still target the
 original site; no automatic customer messages were enabled by this migration.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { attachCitations, loadPricingNotes, pricingPrompt, verifyCitation } from '../chatbot/context.mjs';
 import { answerQuestion } from '../chatbot/answer.mjs';
-import { draftWithNotes } from '../chatbot/draft.mjs';
+import { draftWithNotes, messagesForDraft } from '../chatbot/draft.mjs';
 import { leadMessages } from '../chatbot/lead.mjs';
 
 const notes = loadPricingNotes();
@@ -56,6 +56,15 @@ test('a notes answer becomes a sendable draft', async () => {
  assert.equal(draft.candidate.handoff, false);
  assert.equal(draft.attempts[0].review.pass, true);
  assert.equal(draft.candidate.evidence[0].verified, true);
+});
+
+test('an inbox draft can follow a reply Lux already sent', () => {
+ const messages = [{ role: 'user', content: 'How much is tint?' }, { role: 'assistant', content: 'Full car tint starts at $250.' }];
+ const drafted = messagesForDraft(messages, { instructions: 'Mention the RAV4.', currentDraft: '' });
+ assert.equal(drafted.at(-1).role, 'user');
+ assert.match(drafted.at(-1).content, /RAV4/);
+ assert.equal(drafted[0].content, 'How much is tint?');
+ assert.deepEqual(messagesForDraft([{ role: 'user', content: 'How much is tint?' }], { instructions: '', currentDraft: '' }), [{ role: 'user', content: 'How much is tint?' }]);
 });
 
 function formMessage() {
