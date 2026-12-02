@@ -58,13 +58,24 @@ test('a notes answer becomes a sendable draft', async () => {
  assert.equal(draft.candidate.evidence[0].verified, true);
 });
 
-test('an inbox draft can follow a reply Lux already sent', () => {
+test('an inbox draft follows Lux instead of answering the form again', async () => {
  const messages = [{ role: 'user', content: 'How much is tint?' }, { role: 'assistant', content: 'Full car tint starts at $250.' }];
+ assert.deepEqual(messagesForDraft(messages, { instructions: '', currentDraft: '' }), messages);
  const drafted = messagesForDraft(messages, { instructions: 'Mention the RAV4.', currentDraft: '' });
- assert.equal(drafted.at(-1).role, 'user');
+ assert.match(drafted.at(-1).content, /^Staff note:/);
  assert.match(drafted.at(-1).content, /RAV4/);
- assert.equal(drafted[0].content, 'How much is tint?');
- assert.deepEqual(messagesForDraft([{ role: 'user', content: 'How much is tint?' }], { instructions: '', currentDraft: '' }), [{ role: 'user', content: 'How much is tint?' }]);
+ let prompt = '';
+ await answerQuestion({
+  messages,
+  notes,
+  complete: async sent => {
+   prompt = sent[0].content;
+   assert.equal(sent.at(-1).role, 'assistant');
+   return JSON.stringify({ reply: 'Want to go with one of those films, or should we set a time?', citations: [] });
+  },
+ });
+ assert.match(prompt, /follow-up/);
+ assert.doesNotMatch(prompt, /Include a dollar amount when the customer still needs a price/);
 });
 
 function formMessage() {

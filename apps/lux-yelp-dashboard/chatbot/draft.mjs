@@ -3,10 +3,10 @@ import { answerQuestion } from './answer.mjs';
 export function messagesForDraft(messages, manualDraft) {
  const instructions = manualDraft?.instructions?.trim() || '';
  const currentDraft = manualDraft?.currentDraft?.trim() || '';
- if (!instructions && !currentDraft && messages.at(-1)?.role === 'user') return messages;
+ if (!instructions && !currentDraft) return messages;
  const guidance = [
-  'Write the next reply to the customer.',
-  instructions ? `Private staff instructions, never quote these: ${instructions}` : '',
+  'Staff note: use this private direction in the next text. The customer did not write it.',
+  instructions ? `Instructions: ${instructions}` : '',
   currentDraft ? `Unsent draft to revise, not a message already sent: ${currentDraft}` : '',
  ].filter(Boolean).join('\n');
  return [...messages, { role: 'user', content: guidance }];

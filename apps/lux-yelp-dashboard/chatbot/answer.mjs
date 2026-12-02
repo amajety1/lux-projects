@@ -5,10 +5,16 @@ function parseJson(raw) {
  return JSON.parse(text);
 }
 
+function customerTurn(message) {
+ return !(message.role === 'user' && message.content.startsWith('Staff note:'));
+}
+
 export async function answerQuestion({ messages, notes, complete }) {
- if (!Array.isArray(messages) || !messages.length || messages.at(-1)?.role !== 'user') throw new Error('Send a customer message.');
+ if (!Array.isArray(messages) || !messages.length) throw new Error('Send a customer message.');
  if (messages.some(message => !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string' || !message.content.trim())) throw new Error('Send a customer message.');
- const raw = await complete([{ role: 'system', content: pricingPrompt(notes) }, ...messages.map(({ role, content }) => ({ role, content }))]);
+ const latest = messages.filter(customerTurn).at(-1);
+ if (!latest || !['user', 'assistant'].includes(latest.role)) throw new Error('Send a customer message.');
+ const raw = await complete([{ role: 'system', content: pricingPrompt(notes, { followUp: latest.role === 'assistant' }) }, ...messages.map(({ role, content }) => ({ role, content }))]);
  const parsed = parseJson(raw);
  const reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
  if (!reply) throw new Error('The model returned an empty reply.');

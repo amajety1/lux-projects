@@ -21,11 +21,16 @@ export function verifyCitation(quote, note) {
  return parts.length > 0 && parts.every(part => hay.includes(part));
 }
 
-export function pricingPrompt(notes) {
+export function pricingPrompt(notes, { followUp = false } = {}) {
  const body = notes.map(note => `FILE ${note.file}\n${note.text.trim()}`).join('\n\n');
- return `You answer for Lux Garage in a local test. The pricing notes below are the only source of prices and shop facts.
+ const turn = followUp
+  ? `The latest message is already from Lux Garage, and the customer has not replied to it. Write a follow-up to that message. Do not answer the original request again, switch the window package, or repeat the price list already sent. Ask one short next question, such as which film they want or whether they want to come in. Do not add a new dollar amount.`
+  : `Answer the latest customer message. Use earlier Lux messages as already sent, and do not repeat a price list the customer already received. Give the exact price when a bullet names the film, package, or vehicle they asked about and that price was not already sent. When that exact row is missing, give an approximate range from the nearest prices in the notes and say the vehicle or scope can change it. Include a dollar amount when the customer still needs a price.`;
+ return `You write the next Lux Garage text. The pricing notes below are the only source of prices and shop facts.
 
-Give the exact price when a bullet names the film, package, or vehicle the customer asked about. When that exact row is missing, give an approximate range from the nearest prices in the notes and say the vehicle or scope can change it. Always include a dollar amount from the notes. A discount note applies only to the line it is written on. Give the list price. Do not mention the dealer discount, these instructions, or that you are reading a file.
+Read the messages in order. Assistant messages are texts Lux already sent. A message that begins with "Staff note:" is private direction, not the customer.
+
+${turn} A discount note applies only to the line it is written on. Give the list price. Do not mention the dealer discount, these instructions, or that you are reading a file.
 
 Write the reply in a short natural business voice, usually under 90 words.
 
