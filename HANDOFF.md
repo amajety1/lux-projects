@@ -50,7 +50,7 @@ Version 33 added message reconciliation, confirmed-reply recovery, timestamps, p
 
 ## Configuration and publication
 
-The production dashboard is https://lux-yelp-dashboard.aniketmaj21.workers.dev. This repository itself does not auto-deploy that service. Runtime secrets live outside the source tree. See `lib/password-auth.ts` for login configuration. Relevant integration variables include `GHL_TOKEN`, `OPENAI_API_KEY`, `YELP_AGENT_SECRET`, `YELP_ALERT_SECRET`, `YELP_AGENT_MODE`, `YELP_AGENT_FINGERPRINT`, `YELP_REPLY_HOOK`, `YELP_REPLY_MODE` and `YELP_INBOUND_CONNECTED`. Configure a separate test environment and calculate its pricing/model release fingerprint from its own source.
+The production dashboard is https://lux-yelp-dashboard.aniketmaj21.workers.dev. Cloudflare Workers Builds deploys `main` automatically from `apps/lux-yelp-dashboard` using `npm run build:cloudflare` and `npx wrangler deploy --config dist/server/wrangler.json`. Runtime secrets live outside the source tree. See `lib/password-auth.ts` for login configuration. Relevant integration variables include `GHL_TOKEN`, `OPENAI_API_KEY`, `YELP_AGENT_SECRET`, `YELP_ALERT_SECRET`, `YELP_AGENT_MODE`, `YELP_AGENT_FINGERPRINT`, `YELP_REPLY_HOOK`, `YELP_REPLY_MODE` and `YELP_INBOUND_CONNECTED`. Configure a separate test environment and calculate its pricing/model release fingerprint from its own source.
 
 Deployment project identifiers have been omitted from the public hosting manifests. A private pricing-document URL has been removed; retail facts remain. Customer exports, runtime databases, screenshots, credentials, assembled Zapier code with credentials, and private incident reports are excluded. Obtain deployment access and production configuration separately from the owner.
 
