@@ -30,6 +30,10 @@ async function inbox(extraConversations){
      for(const m of v.matchAll(/<textarea[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g))nodes.get('#'+m[1]).value=m[2];
      const thread=nodes.get('#thread');
      if(thread)thread.innerHTML=v.match(/id="thread"[^>]*>([\s\S]*?)<\/div><div class="composer">/)?.[1]||'';
+     this.draftIntentButtons=[...v.matchAll(/class="draft-intent"[^>]*data-intent="([^"]+)"/g)].map(m=>{
+      const btn={...element('intent-'+m[1]),dataset:{intent:m[1]},textContent:m[1]};
+      return btn;
+     });
     }
    }
   };
@@ -37,7 +41,11 @@ async function inbox(extraConversations){
  }
  const get=s=>{if(!nodes.has(s))nodes.set(s,element(s.slice(1)));return nodes.get(s)};
  const filters=['all','needs'].map(filter=>({...element(filter),dataset:{filter}}));
- document={activeElement:null,hidden:false,body:{classList:classes()},querySelector:get,querySelectorAll:s=>s==='[data-filter]'?filters:[],addEventListener(){}};
+ document={activeElement:null,hidden:false,body:{classList:classes()},querySelector:get,querySelectorAll:s=>{
+  if(s==='[data-filter]')return filters;
+  if(s==='.draft-intent')return get('#detail').draftIntentButtons||[];
+  return [];
+ },addEventListener(){}};
  const conversations=extraConversations||['A','B','C'].map((n,i)=>({id:'yelp:'+n,leadId:n,customerName:'Customer '+n,name:'Customer '+n,source:'live',updated:`2026-12-01T12:0${3-i}:00Z`,messages:[{role:'user',content:'Inquiry '+n,eventId:n,at:'2026-12-01T12:00:00Z'}]}));
  let confirmResult=true;const writes=[];const store=new Map();
  const location={pathname:'/',search:''};
@@ -70,4 +78,14 @@ test('plain chat messages do not get a form replay button',async()=>{
  const p=await inbox();
  assert.doesNotMatch(p.get('#detail').innerHTML,/Try again with agent/);
  assert.equal(p.get('#thread').tryButtons?.length||0,0);
+});
+test('composer shows the standard draft intent buttons',async()=>{
+ const p=await inbox();
+ assert.match(p.get('#detail').innerHTML,/Normal reply/);
+ assert.match(p.get('#detail').innerHTML,/Follow-up/);
+ assert.match(p.get('#detail').innerHTML,/Ask one detail/);
+ assert.match(p.get('#detail').innerHTML,/Next steps/);
+ assert.match(p.get('#detail').innerHTML,/Soft bump/);
+ assert.equal((p.get('#detail').draftIntentButtons||[]).length,5);
+ assert.equal(vm.runInContext("combineInstructions('soft-bump','Be brief')",p.ctx).includes('Additional staff notes: Be brief'),true);
 });
