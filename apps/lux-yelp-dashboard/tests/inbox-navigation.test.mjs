@@ -4,23 +4,70 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const html=fs.readFileSync(new URL('../lib/inbox.html',import.meta.url),'utf8');
 const script=html.split('<script>')[1].split('</script>')[0];
+const formText='Question: What kind of service are you looking for?\nAnswer: Tint application\n\nQuestion: What kind of car do you have?\nAnswer: Honda\n\nQuestion: What model and year is your vehicle?\nAnswer: Civic 2022\n\nQuestion: Any additional information?\nAnswer: Full car, no windshield';
 // Execute the shipped inline script and its real click handlers, using an
 // in-memory DOM adapter and read-only API fixtures. No customer APIs are called.
-async function inbox(){
+async function inbox(extraConversations){
  const nodes=new Map(),intervals=[],classes=()=>{const v=new Set();return {add:x=>v.add(x),remove:x=>v.delete(x),contains:x=>v.has(x),toggle(x,on){if(on===undefined)on=!v.has(x);on?v.add(x):v.delete(x);return on}}};
  let document;
- function element(id){let markup='';return {id,value:'',dataset:{},textContent:'',classList:classes(),scrollTop:0,scrollHeight:800,clientHeight:400,disabled:false,setAttribute(k,v){this[k]=v},focus(){document.activeElement=this},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b},scrollTo({top}){this.scrollTop=top},querySelectorAll(selector){return id==='list'&&selector==='[data-id]'?this.buttons||[]:[]},get innerHTML(){return markup},set innerHTML(v){markup=v;if(id==='list')this.buttons=[...v.matchAll(/data-id="([^"]+)" aria-current="([^"]+)"/g)].map(m=>({...element(m[1]),dataset:{id:m[1]},'aria-current':m[2]}));if(id==='detail'){for(const m of v.matchAll(/id="([^"]+)"/g))nodes.set('#'+m[1],element(m[1]));for(const m of v.matchAll(/<textarea[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g))nodes.get('#'+m[1]).value=m[2];}}};}
+ function element(id){
+  let markup='';
+  const node={
+   id,value:'',dataset:{},textContent:'',classList:classes(),scrollTop:0,scrollHeight:800,clientHeight:400,disabled:false,
+   setAttribute(k,v){this[k]=v},focus(){document.activeElement=this},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b},scrollTo({top}){this.scrollTop=top},
+   querySelectorAll(selector){
+    if(id==='list'&&selector==='[data-id]')return this.buttons||[];
+    if(id==='thread'&&selector==='.try-agent')return this.tryButtons||[];
+    return [];
+   },
+   get innerHTML(){return markup},
+   set innerHTML(v){
+    markup=v;
+    if(id==='list')this.buttons=[...v.matchAll(/data-id="([^"]+)" aria-current="([^"]+)"/g)].map(m=>({...element(m[1]),dataset:{id:m[1]},'aria-current':m[2]}));
+    if(id==='thread')this.tryButtons=[...v.matchAll(/class="try-agent"[^>]*data-message-index="(\d+)"/g)].map(m=>({...element('try-'+m[1]),dataset:{messageIndex:m[1]}}));
+    if(id==='detail'){
+     for(const m of v.matchAll(/id="([^"]+)"/g))nodes.set('#'+m[1],element(m[1]));
+     for(const m of v.matchAll(/<textarea[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g))nodes.get('#'+m[1]).value=m[2];
+     const thread=nodes.get('#thread');
+     if(thread)thread.innerHTML=v.match(/id="thread"[^>]*>([\s\S]*?)<\/div><div class="composer">/)?.[1]||'';
+    }
+   }
+  };
+  return node;
+ }
  const get=s=>{if(!nodes.has(s))nodes.set(s,element(s.slice(1)));return nodes.get(s)};
  const filters=['all','needs'].map(filter=>({...element(filter),dataset:{filter}}));
  document={activeElement:null,hidden:false,body:{classList:classes()},querySelector:get,querySelectorAll:s=>s==='[data-filter]'?filters:[],addEventListener(){}};
- const conversations=['A','B','C'].map((n,i)=>({id:'yelp:'+n,leadId:n,customerName:'Customer '+n,name:'Customer '+n,source:'live',updated:`2026-12-01T12:0${3-i}:00Z`,messages:[{role:'user',content:'Inquiry '+n,eventId:n,at:'2026-12-01T12:00:00Z'}]}));
- let confirmResult=true;const writes=[];
- const ctx=vm.createContext({document,location:{pathname:'/',search:''},history:{replaceState(){}},window:{addEventListener(){}},URL,URLSearchParams,Date,Map,Set,console,crypto:{randomUUID:()=> 'test'},confirm:()=>confirmResult,setTimeout(){},setInterval:f=>intervals.push(f),fetch:async(path,opts)=>{if(opts?.method)writes.push(path);let d=path.startsWith('/api/inbox')?{conversations,feedback:{},updated:'2026-12-01T12:03:00Z'}:path==='/api/attention'?{items:[]}:{jobs:[],connected:true,inboundConnected:true};return {ok:true,status:200,json:async()=>d}}});
+ const conversations=extraConversations||['A','B','C'].map((n,i)=>({id:'yelp:'+n,leadId:n,customerName:'Customer '+n,name:'Customer '+n,source:'live',updated:`2026-12-01T12:0${3-i}:00Z`,messages:[{role:'user',content:'Inquiry '+n,eventId:n,at:'2026-12-01T12:00:00Z'}]}));
+ let confirmResult=true;const writes=[];const store=new Map();
+ const location={pathname:'/',search:''};
+ Object.defineProperty(location,'href',{configurable:true,get(){return this._href||'https://lux.test/'},set(v){this._href=String(v);this.pathname=String(v).replace(/^https?:\/\/[^/]+/,'')||'/'}});
+ const ctx=vm.createContext({document,location,history:{replaceState(){}},window:{addEventListener(){}},sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},URL,URLSearchParams,Date,Map,Set,console,crypto:{randomUUID:()=> 'test'},confirm:()=>confirmResult,setTimeout(){},setInterval:f=>intervals.push(f),fetch:async(path,opts)=>{if(opts?.method)writes.push(path);let d=path.startsWith('/api/inbox')?{conversations,feedback:{},updated:'2026-12-01T12:03:00Z'}:path==='/api/attention'?{items:[]}:{jobs:[],connected:true,inboundConnected:true};return {ok:true,status:200,json:async()=>d}}});
  vm.runInContext(script,ctx);await new Promise(resolve=>setImmediate(resolve));
- return {ctx,get,conversations,classes:document.body.classList,writes,click:id=>get('#list').buttons.find(b=>b.dataset.id===id).onclick(),poll:()=>vm.runInContext('load()',ctx),confirm:v=>confirmResult=v,selected:()=>vm.runInContext('selected',ctx)};
+ return {ctx,get,conversations,classes:document.body.classList,writes,store,location,click:id=>get('#list').buttons.find(b=>b.dataset.id===id).onclick(),poll:()=>vm.runInContext('load()',ctx),confirm:v=>confirmResult=v,selected:()=>vm.runInContext('selected',ctx)};
 }
 test('every customer row opens its own conversation, and back to the first',async()=>{const p=await inbox();assert.equal(p.selected(),'yelp:A');for(const id of ['B','C','A']){p.click('yelp:'+id);assert.equal(p.selected(),'yelp:'+id);assert.match(p.get('#detail').innerHTML,new RegExp('<h2>Customer '+id+'</h2>'));assert.match(p.get('#detail').innerHTML,new RegExp('Inquiry '+id));assert.equal(p.get('#list').buttons.find(b=>b.dataset.id==='yelp:'+id)['aria-current'],'true');assert.ok(p.classes.contains('reading'));}assert.deepEqual(p.writes,[])});
 test('polling preserves selected chat and a typed draft as new messages arrive',async()=>{const p=await inbox();p.click('yelp:B');p.get('#draft').value='Unsent reply for B';p.get('#draft').oninput();p.conversations[1].messages.push({role:'user',content:'Another question',eventId:'B2'});await p.poll();assert.equal(p.selected(),'yelp:B');assert.equal(p.get('#draft').value,'Unsent reply for B');assert.match(p.get('#detail').innerHTML,/Another question/);assert.deepEqual(p.writes,[])});
 test('canceling the unsaved-text prompt stays in the current chat',async()=>{const p=await inbox();p.get('#draft').value='Keep this draft';p.get('#draft').oninput();p.confirm(false);p.click('yelp:B');assert.equal(p.selected(),'yelp:A');assert.equal(p.get('#draft').value,'Keep this draft');p.confirm(true);p.click('yelp:B');assert.equal(p.selected(),'yelp:B');assert.equal(p.get('#draft').value,'');});
 test('clicking the selected chat keeps the draft; navigation waits during an active action',async()=>{const p=await inbox();p.get('#draft').value='Keep';p.get('#draft').oninput();p.click('yelp:A');assert.equal(p.get('#draft').value,'Keep');assert.equal(vm.runInContext('dirty',p.ctx),true);vm.runInContext('busy=true',p.ctx);p.click('yelp:B');assert.equal(p.selected(),'yelp:A');});
 test('each message shows its available timestamp or an explicit missing-time label',async()=>{const p=await inbox();const render=m=>vm.runInContext('message('+JSON.stringify(m)+')',p.ctx);for(const field of ['at','sentAt','receivedAt']){const r=render({role:field==='sentAt'?'assistant':'user',content:'Hello',[field]:'2026-12-01T17:33:00Z'});assert.match(r,/<time datetime="2026-12-01T17:33:00Z"/);assert.match(r,/Dec 1, 2026, 12:33 PM EST/);assert.match(r,/Hello[\s\S]*<time/);}assert.match(render({role:'user',content:'Old message'}),/Timestamp unavailable/)});
+test('customer forms show Try again with agent and hand the form to the test page',async()=>{
+ const conversations=[{id:'yelp:form',leadId:'form',customerName:'Form Customer',name:'Form Customer',source:'live',updated:'2026-12-01T12:00:00Z',messages:[{role:'user',content:formText,eventId:'form-1',at:'2026-12-01T12:00:00Z'},{role:'assistant',content:'Previous agent reply',eventId:'reply-1',at:'2026-12-01T12:01:00Z'}]}];
+ const p=await inbox(conversations);
+ assert.match(p.get('#detail').innerHTML,/Try again with agent/);
+ assert.match(p.get('#detail').innerHTML,/Full customer request/);
+ const buttons=p.get('#thread').tryButtons;assert.equal(buttons.length,1);
+ buttons[0].onclick();
+ const replay=JSON.parse(p.store.get('lux-agent-replay'));
+ assert.equal(replay.source,'inbox');
+ assert.equal(replay.conversationId,'yelp:form');
+ assert.equal(replay.customerLabel,'Form Customer');
+ assert.equal(replay.content,formText);
+ assert.equal(p.location.href,'/test-agent');
+ assert.deepEqual(p.writes,[]);
+});
+test('plain chat messages do not get a form replay button',async()=>{
+ const p=await inbox();
+ assert.doesNotMatch(p.get('#detail').innerHTML,/Try again with agent/);
+ assert.equal(p.get('#thread').tryButtons?.length||0,0);
+});
