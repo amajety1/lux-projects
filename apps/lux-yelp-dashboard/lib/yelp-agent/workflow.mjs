@@ -11,7 +11,7 @@ function validEvent(e,mode){
  if(!['test','production'].includes(mode)||e.businessId!==BUSINESS||e.userType!=='CONSUMER'||!/^[-_A-Za-z0-9]{1,100}$/.test(e.leadId||'')||typeof e.eventId!=='string'||!e.eventId.trim()||e.eventId.length>200||typeof e.text!=='string'||!e.text.trim()||e.text.length>8000||typeof (e.original||'')!=='string'||(e.original||'').length>8000)throw Error('Invalid Yelp event');
  if(mode==='test'&&e.leadId!==DUMMY)throw Error('Only the owned dummy lead is enabled');
 }
-export function createWorkflow({api,store,pricing,complete,reviewComplete,mode='test',now=()=>new Date().toISOString()}){
+export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString()}){
  const source=fingerprint(pricing);
  async function getContact(lead,create=false){
   const d=await api('/contacts/search','POST',{locationId:LOCATION,page:1,pageLimit:2,filters:[{field:'tags',operator:'eq',value:tag(lead)}]});
@@ -61,7 +61,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,mode='
    }
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s);await store.set(key,j);await snapshot(j,s,'Preparing reply');
-   const result=await draftReply({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete});j.result=result;
+   const result=await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete});j.result=result;
    const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';

@@ -2,7 +2,9 @@ import {saveMessages} from './chat-store';
 import {mergeThreads} from './chat-messages.mjs';
 import {env} from 'cloudflare:workers';
 import {createWorkflow,BUSINESS} from './yelp-agent/workflow.mjs';
-import {hfCompletion,MODEL,AUDIT_MODEL,fingerprint} from './yelp-agent/agent.mjs';
+import {fingerprint} from './yelp-agent/agent.mjs';
+import {draftWithNotes} from '../chatbot/draft.mjs';
+import {pricingNotes} from './pricing-notes';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
 import pricing from './yelp-agent/pricing.json';
 import {ingestAgentAlert} from './agent-alerts';
@@ -15,7 +17,8 @@ const json=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cac
 async function digest(s:string){return new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));}
 export async function agentRuntime(req:Request){
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
- const settings=env as unknown as {YELP_AGENT_SECRET:string;YELP_ALERT_SECRET:string;YELP_AGENT_MODE:string;YELP_AGENT_FINGERPRINT:string;HF_TOKEN:string;GHL_TOKEN:string};
+ const settings=env as unknown as {YELP_AGENT_SECRET:string;YELP_ALERT_SECRET:string;YELP_AGENT_MODE:string;YELP_AGENT_FINGERPRINT:string;GHL_TOKEN:string;OPENAI_API_KEY?:string;OPENAI_MODEL?:string};
+ const answerModel=settings.OPENAI_MODEL||'gpt-4.1-mini';
  if(!settings.YELP_AGENT_SECRET||settings.YELP_AGENT_SECRET.length<32)return json({error:'Agent connection is not configured'},503);
  const [a,b]=await Promise.all([digest(req.headers.get('authorization')||''),digest('Bearer '+settings.YELP_AGENT_SECRET)]);let mismatch=0;for(let i=0;i<a.length;i++)mismatch|=a[i]^b[i];if(mismatch)return json({error:'Unauthorized'},401);
  if(!req.headers.get('content-type')?.startsWith('application/json'))return json({error:'JSON required'},415);
@@ -50,8 +53,16 @@ export async function agentRuntime(req:Request){
   const remaining=24000-(Date.now()-started);if(remaining<=0)throw Error('Pre-send check timed out');
   return fetch(url,{...options,signal:AbortSignal.any([...(options?.signal?[options.signal]:[]),AbortSignal.timeout(remaining)])});
  };
- const workflow=createWorkflow({api:ghlClient(settings.GHL_TOKEN,apiTransport),store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete:hfCompletion(settings.HF_TOKEN,{model:MODEL,transport}),reviewComplete:hfCompletion(settings.HF_TOKEN,{model:AUDIT_MODEL,transport})});
+ const complete=async(messages:unknown)=>{
+  const key=settings.OPENAI_API_KEY?.trim();if(!key)throw Error('Missing inference credential');
+  const response=await transport('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({model:answerModel,temperature:0.2,response_format:{type:'json_object'},messages})});
+  const payload=await response.json() as {error?:{message?:string};choices?:{message?:{content?:string}}[]};
+  if(!response.ok)throw Error(payload.error?.message||`OpenAI request failed (${response.status}).`);
+  const content=payload.choices?.[0]?.message?.content;if(!content)throw Error('OpenAI returned an empty response.');return content;
+ };
+ const workflow=createWorkflow({api:ghlClient(settings.GHL_TOKEN,apiTransport),store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,draft:({messages})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel})});
  try{
+  if(input.op==='prepare'&&!settings.OPENAI_API_KEY?.trim())return json({error:'Answer model is not connected'},503);
   if(input.op==='reset-owned-test')return json(await resetOwnedTest({mode:settings.YELP_AGENT_MODE,leadId:input.leadId,api:ghlClient(settings.GHL_TOKEN),db,store}));
   if(input.op==='prepare')return json(await workflow.prepare(input.event));
   if(input.op==='inspect'&&typeof input.jobKey==='string')return json(await workflow.authorize(input.jobKey,{inspect:true}));
@@ -59,7 +70,7 @@ export async function agentRuntime(req:Request){
    const job=await get(input.jobKey);if(job)await set('agent-failure:'+input.jobKey,{...failure,leadId:job.leadId,jobKey:input.jobKey,operation:'authorize'});
   }}));
   if(input.op==='finish')return json(await workflow.finish(input.receipt));
-  if(input.op==='status')return json({businessId:BUSINESS,mode:settings.YELP_AGENT_MODE||'test',fingerprint:fingerprint(pricing),model:MODEL,auditModel:AUDIT_MODEL});
+  if(input.op==='status')return json({businessId:BUSINESS,mode:settings.YELP_AGENT_MODE||'test',fingerprint:fingerprint(pricing),model:answerModel,answer:'pricing-notes'});
   return json({error:'Unknown operation'},400);
  }catch(error){
   const detail=error instanceof Error?error.message:'Unknown error';

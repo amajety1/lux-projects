@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lux chatbot</title>
+<style>
+:root { color-scheme: light; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #233332; background: #f4f7f5; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid #cfd9d5; background: white; border-radius: 9px; padding: 10px 14px; min-height: 44px; }
+button.primary { background: #216b52; border-color: #216b52; color: white; font-weight: 650; }
+button:disabled { opacity: .55; cursor: wait; }
+header { background: white; border-bottom: 1px solid #dee5e1; }
+header div { max-width: 1080px; margin: auto; padding: 16px 22px; display: flex; justify-content: space-between; gap: 16px; align-items: baseline; }
+.brand { letter-spacing: 1.6px; font-size: 13px; font-weight: 750; }
+main { max-width: 1080px; margin: auto; padding: 22px; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, .8fr); gap: 18px; align-items: start; }
+h1 { font-size: 28px; letter-spacing: -.6px; margin: 0 0 6px; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+.muted { color: #61736b; margin: 0; }
+.card { background: white; border: 1px solid #dce4df; border-radius: 14px; padding: 18px; }
+label { display: block; font-weight: 650; margin: 14px 0 6px; }
+textarea { width: 100%; min-height: 90px; padding: 11px 12px; border: 1px solid #c8d4cd; border-radius: 8px; resize: vertical; }
+textarea:focus { outline: 2px solid #5f9d82; outline-offset: 2px; }
+.row { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-top: 12px; }
+.examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.examples button { font-size: 14px; }
+.message { margin-top: 12px; padding: 14px 16px; border: 1px solid #dce4df; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message.user { background: #f0f3f8; }
+.message strong { display: block; font-size: 12px; letter-spacing: .5px; color: #496358; margin-bottom: 6px; }
+#status { min-height: 1.4em; color: #566b5d; margin: 10px 0 0; }
+.cite { border-top: 1px solid #e1e7e3; margin-top: 12px; padding-top: 12px; }
+.cite .file { font-size: 12px; letter-spacing: .4px; font-weight: 750; color: #216b52; }
+.cite blockquote { margin: 6px 0 0; padding: 8px 10px; background: #f6faf8; border-left: 3px solid #216b52; white-space: pre-wrap; }
+.bad { color: #8d3b32; }
+.files { margin: 0; padding-left: 18px; }
+@media (max-width: 860px) { main { grid-template-columns: 1fr; padding: 16px; } }
+</style>
+</head>
+<body>
+<header><div><span class="brand">LUX GARAGE</span><span class="muted" id="connection">Loading pricing notes…</span></div></header>
+<main>
+<section class="card">
+<h1>Ask with the pricing notes</h1>
+<p class="muted">Every question is sent with the full pricing files. Nothing goes to Yelp.</p>
+<div class="examples">
+<button type="button" data-example="How much is full car ceramic tint?">Full car tint</button>
+<button type="button" data-example="How much is a Platinum detail on an XL SUV?">Platinum XL</button>
+<button type="button" data-example="How much is front PPF on a sedan?">Front PPF, sedan</button>
+</div>
+<form id="ask">
+<label for="message">Customer question</label>
+<textarea id="message" required maxlength="4000" placeholder="Ask about a service, vehicle, or price."></textarea>
+<div class="row"><p class="muted">Replies use the notes loaded on the right.</p><button class="primary" id="send">Ask</button></div>
+</form>
+<p id="status" role="status"></p>
+<div id="thread"></div>
+</section>
+<aside class="card">
+<h2>Notes in context</h2>
+<ul class="files" id="files"></ul>
+<h2 style="margin-top:18px">Cited lines</h2>
+<div id="citations"><p class="muted">A reply cites the lines it used.</p></div>
+</aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let messages = [];
+let busy = false;
+
+function addMessage(role, text) {
+ const el = document.createElement('article');
+ el.className = 'message' + (role === 'user' ? ' user' : '');
+ const title = document.createElement('strong');
+ title.textContent = role === 'user' ? 'CUSTOMER' : 'LUX';
+ el.append(title, document.createTextNode(text));
+ $('thread').append(el);
+}
+
+function renderCitations(citations) {
+ $('citations').replaceChildren();
+ if (!citations?.length) {
+  const empty = document.createElement('p');
+  empty.className = 'muted';
+  empty.textContent = 'This reply did not cite a line.';
+  $('citations').append(empty);
+  return;
+ }
+ for (const item of citations) {
+  const block = document.createElement('article');
+  block.className = 'cite';
+  const file = document.createElement('div');
+  file.className = 'file';
+  file.textContent = (item.verified ? '' : 'Unverified · ') + (item.file || 'Unknown file');
+  const quote = document.createElement('blockquote');
+  quote.textContent = item.quote || '';
+  block.append(file, quote);
+  if (!item.verified) {
+   const bad = document.createElement('p');
+   bad.className = 'bad';
+   bad.textContent = 'This quote is not a verbatim line from the loaded notes.';
+   block.append(bad);
+  }
+  $('citations').append(block);
+ }
+}
+
+document.querySelectorAll('[data-example]').forEach(button => {
+ button.onclick = () => { $('message').value = button.dataset.example; $('message').focus(); };
+});
+
+$('ask').onsubmit = async event => {
+ event.preventDefault();
+ if (busy) return;
+ const text = $('message').value.trim();
+ if (!text) return;
+ const request = [...messages, { role: 'user', content: text }];
+ $('message').value = '';
+ busy = true;
+ $('send').disabled = true;
+ $('status').textContent = 'Answering from the pricing notes…';
+ addMessage('user', text);
+ try {
+  const response = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: request }) });
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || 'The reply failed.');
+  messages = [...request, { role: 'assistant', content: data.reply }];
+  addMessage('assistant', data.reply);
+  renderCitations(data.citations);
+  $('status').textContent = 'Reply ready.';
+ } catch (error) {
+  $('status').textContent = error.message;
+ } finally {
+  busy = false;
+  $('send').disabled = false;
+ }
+};
+
+fetch('/api/context').then(response => response.json()).then(data => {
+ $('connection').textContent = data.modelConnected ? data.model : 'OPENAI_API_KEY is not set';
+ $('files').replaceChildren(...data.notes.map(note => {
+  const item = document.createElement('li');
+  item.textContent = note.file + ' · ' + note.characters.toLocaleString() + ' characters';
+  return item;
+ }));
+});
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@ import {LOCATION} from '../lib/yelp-agent/ghl-client.mjs';
 const pricing='Approved retail source. '.repeat(8)+'Roof panel wrap is $400.';
 const candidate={action:'reply',reply:'A gloss-black roof wrap is typically about $400.',handoff:false,handoffReason:'',understood:{vehicle:'Civic',request:'roof wrap',scope:'roof',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'roof wrap'}]};
 const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUMER',text:'Gloss black roof wrap for a Civic?'};
-function setup({draft=candidate,audit=true,mode='test',complete}={}){
+ function setup({draft=candidate,audit=true,mode='test',complete,produce}={}){
  const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[];let calls=0;
  const api=async(path,method='GET',body)=>{
   if(path==='/contacts/search')return {contacts};
@@ -16,7 +16,7 @@ function setup({draft=candidate,audit=true,mode='test',complete}={}){
  };
  const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async attention(lead){return queue.get(lead);},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
- const w=createWorkflow({api,store,pricing,mode,complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'})});
+ const w=createWorkflow({api,store,pricing,mode,complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{})});
  return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls};
 }
 test('exact candidate -> single authorization -> confirmed receipt; retries never send twice',async()=>{
@@ -97,6 +97,12 @@ test('durably accepted newer message blocks send even if its contact lookup or q
  assert.equal(x.queue.size,0);
  assert.equal((await x.w.authorize(JSON.parse(p.plan_json).job_key)).action,'stop');
  assert.equal(x.queue.get(DUMMY).messages.at(-1).content,'Actually cancel this inquiry.');
+});
+test('the notes answer is the reply that can be authorized',async()=>{
+ const reply='Full car PUREMAX Carbon tint is $250.';
+ const x=setup({produce:async()=>({status:'awaiting_human_review',candidate:{action:'reply',reply,handoff:false,handoffReason:'',understood:{},evidence:[]},attempts:[{review:{pass:true,failures:[]}}]})});
+ const p=await x.w.prepare(event);assert.equal(JSON.parse(p.plan_json).reply,reply);assert.equal(x.calls(),0);
+ assert.equal((await x.w.authorize(JSON.parse(p.plan_json).job_key)).reply,reply);
 });
 test('send inspection reads the same state without advancing a job or writing contacts',async()=>{
  const x=setup(),p=await x.w.prepare(event),key=JSON.parse(p.plan_json).job_key;

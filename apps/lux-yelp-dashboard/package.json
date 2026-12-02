@@ -13,6 +13,7 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate",
     "lab": "node scripts/local-agent-lab.mjs",
+    "chat": "node chatbot/server.mjs",
     "build:cloudflare": "node scripts/build-cloudflare.mjs",
     "deploy:cloudflare": "wrangler deploy --config dist/server/wrangler.json"
   },
