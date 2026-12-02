@@ -3,6 +3,7 @@
 This app can deploy directly into the owner's Cloudflare account, independently
 of the original `chatgpt.site` deployment.
 
+- URL: https://lux-yelp-dashboard.aniketmaj21.workers.dev
 - Worker: `lux-yelp-dashboard`
 - GitHub repository: `amajety1/lux-projects`
 - Production branch: `main`
@@ -37,3 +38,13 @@ feedback, attention queue, and proposals. Login sessions, transient automation
 jobs, and social media storage are intentionally not copied. Continued inbound
 Yelp synchronization requires updating the existing integration's destination
 after the new deployment is accepted. The original site stays available.
+
+## Initial migration status
+
+The database snapshot contains 11 live conversations, one test conversation,
+feedback, 11 review queue items, and one proposal. Login and the GHL credential
+are configured as Worker secrets. `HF_TOKEN` still needs to be set: Sites does
+not export secret values and the saved local Hugging Face token is no longer
+valid. AI draft generation and the test assistant therefore remain disconnected
+on this new deployment. Yelp inbound webhooks and delivery still target the
+original site; no automatic customer messages were enabled by this migration.
