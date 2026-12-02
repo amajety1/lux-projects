@@ -43,7 +43,6 @@ after the new deployment is accepted. The original site stays available.
 
 The database snapshot contains 11 live conversations, one test conversation,
 feedback, 11 review queue items, and one proposal. Login and the GHL credential
-are configured as Worker secrets. Generate AI Draft reads `OPENAI_API_KEY`
-and the pricing notes. The test assistant still expects the old Hugging Face
-token, so that page stays disconnected. Yelp inbound webhooks and delivery still target the
+are configured as Worker secrets. Generate AI Draft and the test assistant
+both read `OPENAI_API_KEY` and the pricing notes. Yelp inbound webhooks and delivery still target the
 original site; no automatic customer messages were enabled by this migration.

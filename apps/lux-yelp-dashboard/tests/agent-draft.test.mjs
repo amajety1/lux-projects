@@ -19,7 +19,7 @@ test('ordinary automated flow still requires a customer turn and does not gain m
  await assert.rejects(()=>draftReply({messages:[{role:'assistant',content:'hello'}],pricing,complete:async()=>''}),/Invalid/);
  let context;await draftReply({messages:[{role:'user',content:'wrap'}],pricing,complete:async m=>{context=JSON.parse(m[1].content);return JSON.stringify(candidate)},reviewComplete:async()=>JSON.stringify({pass:true,failures:[]})});
  assert.equal(context.operatorRequest,undefined);
- assert.equal(fingerprint(pricing),'e66c5da33234244444171303afe0c0a6984bb179123215c2c4eda37309d1cf37');
+ assert.equal(fingerprint(pricing),'1f87861e93eea23f108d97b81e2bd7b007cec364eac90e1176161405961dbf09');
 });
 test('closed, stale, incomplete and oversized threads are rejected rather than silently truncated',()=>{
  const c=makeThread([{role:'user',content:'hello'}]);

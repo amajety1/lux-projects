@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import { answerQuestion } from './answer.mjs';
 import { loadPricingNotes } from './context.mjs';
 import { leadMessages } from './lead.mjs';
+import { ANSWER_MODEL, openaiComplete } from './openai.mjs';
 
 const notes = loadPricingNotes();
 const html = readFileSync(new URL('./index.html', import.meta.url));
-const model = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
+const model = process.env.OPENAI_MODEL || ANSWER_MODEL;
 
 function apiKey() {
  const fromEnv = process.env.OPENAI_API_KEY?.trim();
@@ -26,19 +27,7 @@ function send(res, status, body, type) {
 }
 
 function openai(key) {
- return async messages => {
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-   method: 'POST',
-   headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-   body: JSON.stringify({ model, temperature: 0.2, response_format: { type: 'json_object' }, messages }),
-   signal: AbortSignal.timeout(60000),
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error?.message || `OpenAI request failed (${response.status}).`);
-  const content = payload.choices?.[0]?.message?.content;
-  if (!content) throw new Error('OpenAI returned an empty response.');
-  return content;
- };
+ return messages => openaiComplete({ key, model, messages, signal: AbortSignal.timeout(60000) });
 }
 
 const key = apiKey();

@@ -4,6 +4,7 @@ import {env} from 'cloudflare:workers';
 import {createWorkflow,BUSINESS} from './yelp-agent/workflow.mjs';
 import {fingerprint} from './yelp-agent/agent.mjs';
 import {draftWithNotes} from '../chatbot/draft.mjs';
+import {ANSWER_MODEL,openaiComplete} from '../chatbot/openai.mjs';
 import {pricingNotes} from './pricing-notes';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
 import pricing from './yelp-agent/pricing.json';
@@ -18,7 +19,7 @@ async function digest(s:string){return new Uint8Array(await crypto.subtle.digest
 export async function agentRuntime(req:Request){
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  const settings=env as unknown as {YELP_AGENT_SECRET:string;YELP_ALERT_SECRET:string;YELP_AGENT_MODE:string;YELP_AGENT_FINGERPRINT:string;GHL_TOKEN:string;OPENAI_API_KEY?:string;OPENAI_MODEL?:string};
- const answerModel=settings.OPENAI_MODEL||'gpt-4.1-mini';
+ const answerModel=settings.OPENAI_MODEL||ANSWER_MODEL;
  if(!settings.YELP_AGENT_SECRET||settings.YELP_AGENT_SECRET.length<32)return json({error:'Agent connection is not configured'},503);
  const [a,b]=await Promise.all([digest(req.headers.get('authorization')||''),digest('Bearer '+settings.YELP_AGENT_SECRET)]);let mismatch=0;for(let i=0;i<a.length;i++)mismatch|=a[i]^b[i];if(mismatch)return json({error:'Unauthorized'},401);
  if(!req.headers.get('content-type')?.startsWith('application/json'))return json({error:'JSON required'},415);
@@ -54,11 +55,9 @@ export async function agentRuntime(req:Request){
   return fetch(url,{...options,signal:AbortSignal.any([...(options?.signal?[options.signal]:[]),AbortSignal.timeout(remaining)])});
  };
  const complete=async(messages:unknown)=>{
-  const key=settings.OPENAI_API_KEY?.trim();if(!key)throw Error('Missing inference credential');
-  const response=await transport('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({model:answerModel,temperature:0.2,response_format:{type:'json_object'},messages})});
-  const payload=await response.json() as {error?:{message?:string};choices?:{message?:{content?:string}}[]};
-  if(!response.ok)throw Error(payload.error?.message||`OpenAI request failed (${response.status}).`);
-  const content=payload.choices?.[0]?.message?.content;if(!content)throw Error('OpenAI returned an empty response.');return content;
+  const key=settings.OPENAI_API_KEY?.trim();
+  const remaining=170000-(Date.now()-started);if(remaining<=0)throw Error('Inference deadline exceeded');
+  return openaiComplete({key,model:answerModel,messages,signal:AbortSignal.timeout(remaining),transport});
  };
  const workflow=createWorkflow({api:ghlClient(settings.GHL_TOKEN,apiTransport),store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,draft:({messages})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel})});
  try{

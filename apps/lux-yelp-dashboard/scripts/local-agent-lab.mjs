@@ -1,19 +1,20 @@
 import http from 'node:http';
 import {readFileSync} from 'node:fs';
-import {askWithEvidence} from '../lib/yelp-agent/local-ask.mjs';
 import {pricingPassages} from '../lib/yelp-agent/pricing-source.mjs';
-import {hfCompletion, MODEL, AUDIT_MODEL} from '../lib/yelp-agent/agent.mjs';
+import {draftWithNotes} from '../chatbot/draft.mjs';
+import {loadPricingNotes} from '../chatbot/context.mjs';
+import {ANSWER_MODEL, openaiComplete} from '../chatbot/openai.mjs';
 
 const pricing = JSON.parse(readFileSync(new URL('../lib/yelp-agent/pricing.json', import.meta.url), 'utf8'));
 const html = readFileSync(new URL('../lib/local-agent-lab.html', import.meta.url));
 const passages = pricingPassages(pricing);
 
 function inferenceToken() {
- if (process.env.HF_TOKEN?.trim()) return process.env.HF_TOKEN.trim();
+ if (process.env.OPENAI_API_KEY?.trim()) return process.env.OPENAI_API_KEY.trim();
  try {
   const text = readFileSync(new URL('../.dev.vars', import.meta.url), 'utf8');
-  const line = text.split('\n').find(item => item.startsWith('HF_TOKEN='));
-  return line ? line.slice('HF_TOKEN='.length).trim().replace(/^["']|["']$/g, '') : '';
+  const line = text.split('\n').find(item => item.startsWith('OPENAI_API_KEY='));
+  return line ? line.slice('OPENAI_API_KEY='.length).trim().replace(/^["']|["']$/g, '') : '';
  } catch {
   return '';
  }
@@ -48,10 +49,10 @@ const server = http.createServer(async (req, res) => {
    if (!Array.isArray(messages) || !messages.length || messages.length > 30 || messages.at(-1)?.role !== 'user' || messages.some(message => !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string' || !message.content.trim())) {
     return send(res, 400, JSON.stringify({error: 'Send a customer message.'}), 'application/json; charset=utf-8');
    }
-   if (!token) return send(res, 503, JSON.stringify({error: 'HF_TOKEN is not set. The pricing snapshot is loaded, but the draft model cannot run.'}), 'application/json; charset=utf-8');
-   const complete = hfCompletion(token, {model: MODEL});
-   const reviewComplete = hfCompletion(token, {model: AUDIT_MODEL});
-   const result = await askWithEvidence({messages, pricing, complete, reviewComplete});
+   if (!token) return send(res, 503, JSON.stringify({error: 'OPENAI_API_KEY is not set. The pricing notes are loaded, but the draft model cannot run.'}), 'application/json; charset=utf-8');
+   const complete = sent => openaiComplete({key: token, model: process.env.OPENAI_MODEL || ANSWER_MODEL, messages: sent, signal: AbortSignal.timeout(60000)});
+   const drafted = await draftWithNotes({messages, notes: loadPricingNotes(), complete, fingerprint: 'local-lab', model: process.env.OPENAI_MODEL || ANSWER_MODEL});
+   const result = {answer: drafted.candidate.reply, status: drafted.status, handoff: drafted.candidate.handoff, handoffReason: drafted.candidate.handoffReason, model: drafted.model, dispatchAllowed: false, cited: drafted.citations.map(item => ({quote: item.quote, verified: item.verified, section: item.file, application: item.file}))};
    return send(res, 200, JSON.stringify(result), 'application/json; charset=utf-8');
   } catch (error) {
    return send(res, 400, JSON.stringify({error: error.message || 'Could not draft a reply.'}), 'application/json; charset=utf-8');
@@ -63,5 +64,5 @@ const server = http.createServer(async (req, res) => {
 const port = Number(process.env.PORT || 8787);
 server.listen(port, '127.0.0.1', () => {
  console.log(`Lux agent lab at http://127.0.0.1:${port}`);
- console.log(token ? 'Draft model connected.' : 'HF_TOKEN is missing. The pricing document will load, but drafts will not run.');
+ console.log(token ? 'Draft model connected.' : 'OPENAI_API_KEY is missing. The pricing notes will load, but drafts will not run.');
 });

@@ -193,7 +193,7 @@ $('ask').onsubmit = async event => {
 fetch('/api/pricing').then(response => response.json()).then(data => {
  passages = data.passages || [];
  $('docMeta').textContent = data.characters.toLocaleString() + ' characters · injected whole';
- $('connection').textContent = data.modelConnected ? 'Draft model connected' : 'HF_TOKEN is not set';
+ $('connection').textContent = data.modelConnected ? 'Draft model connected' : 'OPENAI_API_KEY is not set';
  renderDocument([]);
 }).catch(() => { $('connection').textContent = 'Could not load the pricing snapshot'; });
 </script>
