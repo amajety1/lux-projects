@@ -13,7 +13,7 @@
     "migrations_dir": "drizzle"
   }],
   "vars": {
-    "YELP_AGENT_MODE": "test",
+    "YELP_AGENT_MODE": "production",
     "YELP_REPLY_MODE": "test",
     "YELP_INBOUND_CONNECTED": "false"
   }
