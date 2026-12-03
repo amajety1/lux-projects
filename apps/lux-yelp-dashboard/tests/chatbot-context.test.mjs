@@ -48,7 +48,7 @@ test('a notes answer becomes a sendable draft', async () => {
   messages: [{ role: 'user', content: formMessage() }],
   notes,
   fingerprint: 'fingerprint',
-  model: 'gpt-4.1-mini',
+  model: 'gpt-6.2-astra',
   complete: async () => JSON.stringify({ reply: 'Full car PUREMAX Carbon tint is $250.', citations: [{ file: 'tint-analysis.md', quote }] }),
  });
  assert.equal(draft.status, 'awaiting_human_review');
