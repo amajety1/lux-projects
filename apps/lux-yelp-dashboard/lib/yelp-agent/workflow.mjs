@@ -3,7 +3,6 @@ import {draftReply,VERSION,fingerprint} from './agent.mjs';
 import {LOCATION,OWNER} from './ghl-client.mjs';
 import {isExplicitPause,releaseAccidentalHold} from './attention-gate.mjs';
 import {blocksAuthorization,foldOlderEvents,isNewerThan} from './turn-order.mjs';
-import {isSchedulingRequest,promisesAppointment,SCHEDULING_ACK,SCHEDULING_REASON} from './scheduling.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -91,22 +90,6 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
  async function save(c,s){s.revision++;await api(`/contacts/${c.id}/notes`,'POST',{title:'Yelp responder — processing state',body:statePrefix+Buffer.from(JSON.stringify(s)).toString('base64')});}
  async function snapshot(j,s,status){await store.snapshot({id:'yelp:'+j.leadId,leadId:j.leadId,contactId:j.contactId,name:'Yelp inquiry '+j.leadId,source:j.leadId===DUMMY?'test':'live',email:'',phone:'',status,updated:now(),messages:s.messages,events:s.processedEventIds.length,pending:!!s.pending});}
  async function listIncoming(lead){return store.listIncoming?await store.listIncoming(lead):[];}
- async function markScheduling(j,acknowledgment){
-  if(!store.attention||!store.saveAttention)return;
-  const stamp=now(),reason=SCHEDULING_REASON;
-  const current=await store.attention(j.leadId);
-  const entry={at:stamp,action:'needs-scheduling',account:'automation',eventId:j.eventId,acknowledgment};
-  if(!current){
-   const item={id:'yelp:'+j.leadId,revision:1,status:'open',owner:'',reason,draft:'',resolution:'',created:stamp,updated:stamp,history:[entry],customerMessagesSent:0,automationEligible:true,botPaused:false,scheduling:{status:'open',eventId:j.eventId,acknowledgment,requestedAt:stamp}};
-   if(store.insertAttention)await store.insertAttention(j.leadId,item);else await store.saveAttention(j.leadId,item);
-   return;
-  }
-  const open=current.scheduling?.status==='open'&&current.scheduling.eventId===j.eventId&&current.scheduling.acknowledgment===acknowledgment;
-  if(open)return;
-  const scheduling={status:'open',eventId:j.eventId,acknowledgment,requestedAt:current.scheduling?.status==='open'?current.scheduling.requestedAt:stamp};
-  const next={...current,reason:current.scheduling?.status==='open'?current.reason:reason,scheduling,updated:stamp,revision:(Number(current.revision)||0)+1,history:[...(current.history||[]),entry]};
-  await store.saveAttention(j.leadId,next);
- }
  async function alert(j,s,reason,draft=''){
   const receipt=await store.alert({businessId:BUSINESS,leadId:j.leadId,eventId:j.eventId,contactId:j.contactId,messages:s.messages,reason:reason.slice(0,2000),draft,agentVersion:VERSION,fingerprint:source});
   if(receipt.acknowledged!==true||receipt.conversationId!=='yelp:'+j.leadId||receipt.customerMessagesSent!==0)throw Error('Internal attention receipt mismatch');
@@ -155,20 +138,8 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    }
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s);await store.set(key,j);await snapshot(j,s,'Preparing reply');
-   const latestUser=[...s.messages].reverse().find(m=>m.role==='user');
-   let result,candidate,approved;
-   if(isSchedulingRequest(latestUser?.content)){
-    result={status:'scheduling',candidate:{action:'reply',reply:SCHEDULING_ACK,handoff:false,handoffReason:'',understood:{},evidence:[]},attempts:[]};
-    candidate=result.candidate;approved=true;j.scheduling=true;
-   }else{
-    result=await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete});
-    candidate=result.candidate;approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
-    if(!(approved&&candidate?.action==='stop')&&promisesAppointment(candidate?.reply)){
-     candidate={...candidate,action:'reply',reply:SCHEDULING_ACK,handoff:false,handoffReason:candidate.handoffReason||SCHEDULING_REASON};
-     approved=true;j.scheduling=true;
-    }
-   }
-   j.result=result;
+   const result=await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete});j.result=result;
+   const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';
    }else if(!approved||candidate.handoff||candidate.action==='handoff'){
@@ -181,7 +152,6 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    }else j.phase='ready';
    if(j.phase==='ready'){
     j.reply=candidate.reply;j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
-    if(j.scheduling)await markScheduling(j,'pending');
    }else{s.processedEventIds.push(e.eventId);delete s.pending;}
    await save(c,s);
    // A manual reply may have cancelled this draft while it was being written.
@@ -241,7 +211,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    s.messages.push({role:'assistant',content:j.reply,at:now(),eventId:'reply:'+j.eventId});s.processedEventIds.push(j.eventId);delete s.pending;
    s.lastYelpReceipt={success:true,eventId:j.eventId,...(input.yelpMessageId?{messageId:input.yelpMessageId}:{}),agentVersion:VERSION};await save(c,s);
   }
-  j.phase='sent';j.sentAt=now();await store.set(key,j);if(j.scheduling)await markScheduling(j,'sent');await snapshot(j,s,j.scheduling?'Needs to schedule':'Replied');
+  j.phase='sent';j.sentAt=now();await store.set(key,j);await snapshot(j,s,'Replied');
   if(!s.humanOwned&&store.resolvePassiveNotice)await store.resolvePassiveNotice(j.leadId,j.eventId);
   await store.release('agent-lock:'+j.leadId,key);return {recorded:true,version:VERSION};
  }

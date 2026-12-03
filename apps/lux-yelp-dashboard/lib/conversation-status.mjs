@@ -64,17 +64,7 @@ function statusForTurn({messages=[],jobs=[],manual=[],now=Date.now()}={}){
 }
 export function conversationStatus(options={}){
  const turn=statusForTurn(options);
- const scheduling=options.scheduling?.status==='open'?options.scheduling:null;
- const lastCustomer=[...(options.messages||[])].reverse().find(m=>m.role==='user');
- const schedulingIsLatest=!!(scheduling&&lastCustomer&&String(lastCustomer.eventId||'')===String(scheduling.eventId||''));
- const note='The customer requested scheduling. Someone must confirm availability. No appointment was booked.';
- let next={...turn,paused:false,schedulingOpen:false,turnLabel:turn.label,turnDescription:turn.description,turnNeedsReview:turn.needsReview};
- if(scheduling){
-  const failed=/^Delivery failed|^Delivery unconfirmed/.test(turn.label);
-  if(failed)next={...next,schedulingOpen:true,needsReview:true,schedulingNote:note};
-  else if(schedulingIsLatest&&turn.label==='Automatic reply sent')next={...next,schedulingOpen:true,needsReview:true,label:'Needs to schedule',description:note,schedulingNote:note};
-  else next={...next,schedulingOpen:true,needsReview:true,schedulingNote:note};
- }
- if(!options.paused)return next;
- return {...next,paused:true,schedulingOpen:!!scheduling,label:'Bot paused',description:'Automatic replies are off until someone resumes the bot.'};
+ const base={...turn,paused:false,turnLabel:turn.label,turnDescription:turn.description,turnNeedsReview:turn.needsReview};
+ if(!options.paused)return base;
+ return {...base,paused:true,label:'Bot paused',description:'Automatic replies are off until someone resumes the bot.'};
 }

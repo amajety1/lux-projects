@@ -109,25 +109,6 @@ test('the chat label follows the latest send instead of a stuck review flag',asy
  assert.doesNotMatch(p.get('#detail').innerHTML,/Manually fixed/);
  assert.match(p.get('#detail').innerHTML,/Still \$250/);
 });
-test('a scheduling task stays visible and a failed acknowledgment stays a delivery failure',async()=>{
- const note='The customer requested scheduling. Someone must confirm availability. No appointment was booked.';
- const sent={label:'Needs to schedule',description:note,needsReview:true,schedulingOpen:true,schedulingNote:note,at:'2026-12-03T19:01:00.000Z'};
- const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-03T19:01:00Z',activity:sent,messages:[{role:'user',content:'Can I come in tomorrow?',eventId:'sched',at:'2026-12-03T19:00:00Z'},{role:'assistant',content:'Let me check that for you.',eventId:'reply:sched',sentAt:'2026-12-03T19:01:00Z'}]}]);
- vm.runInContext("items=[{id:'yelp:A',revision:1,scheduling:{status:'open',eventId:'sched',acknowledgment:'sent'},reason:'"+note+"'}];render();detail(true)",p.ctx);
- assert.match(p.get('#detail').innerHTML,/Needs to schedule/);
- assert.match(p.get('#detail').innerHTML,/confirm availability/);
- assert.match(p.get('#list').innerHTML,/Needs to schedule/);
- assert.match(p.get('#detail').innerHTML,/Scheduling handled/);
- await p.get('#resolveScheduling').onclick();
- assert.doesNotMatch(p.get('#detail').innerHTML,/Scheduling handled/);
- const failed={label:'Delivery failed, manual reply required',description:'The automatic reply did not reach Yelp.',needsReview:true,schedulingOpen:true,schedulingNote:note,at:'2026-12-03T19:02:00.000Z'};
- const q=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-03T19:02:00Z',activity:failed,messages:[{role:'user',content:'Can I come in tomorrow?',eventId:'sched',at:'2026-12-03T19:00:00Z'}]}]);
- vm.runInContext("items=[{id:'yelp:A',revision:1,scheduling:{status:'open',eventId:'sched',acknowledgment:'failed'}}];render();detail(true)",q.ctx);
- assert.match(q.get('#detail').innerHTML,/Delivery failed, manual reply required/);
- assert.match(q.get('#detail').innerHTML,/confirm availability/);
- assert.match(q.get('#list').innerHTML,/Delivery failed, manual reply required/);
- assert.doesNotMatch(q.get('#list').innerHTML,/Needs to schedule/);
-});
 test('pause and resume are explicit inbox actions',async()=>{
  const p=await inbox();
  assert.match(p.get('#detail').innerHTML,/Pause bot/);
