@@ -12,6 +12,14 @@ test('never repeats a send claim if its response was lost',async()=>{
 test('human takeover between retries stops sending',async()=>{
  let attempts=0,held=false;const result=await authorizeWithRetry({workflow:{authorize:async()=>{attempts++;if(attempts===1)throw Error('Unavailable');return {action:held?'stop':'reply'}}},store:{get:async()=>({phase:'ready'})},key:'test',sleep:async()=>{held=true}});assert.equal(result.action,'stop');assert.equal(attempts,2);
 });
+test('identity mismatch is not retried; a contact that is not found yet is',async()=>{
+ let mismatch=0;
+ await assert.rejects(authorizeWithRetry({workflow:{authorize:async()=>{mismatch++;throw Error('Lead contact identity mismatch: location')}},store:{get:async()=>({phase:'ready'})},key:'job',sleep:async()=>{}}),/identity mismatch: location/);
+ assert.equal(mismatch,1);
+ let missing=0;
+ const result=await authorizeWithRetry({workflow:{authorize:async()=>{missing++;if(missing<3)throw Error('Lead contact not found yet');return {action:'reply'}}},store:{get:async()=>({phase:'ready'})},key:'job',sleep:async()=>{}});
+ assert.equal(result.action,'reply');assert.equal(missing,3);
+});
 test('persistent errors stop after three attempts and remain visible',async()=>{
  let attempts=0;const failures=[];await assert.rejects(authorizeWithRetry({workflow:{authorize:async()=>{attempts++;throw Error('Database unavailable')}},store:{get:async()=>({phase:'ready'})},key:'test',sleep:async()=>{},onFailure:async f=>failures.push(f)}));assert.equal(attempts,3);assert.equal(failures.at(-1).retrying,false);
 });

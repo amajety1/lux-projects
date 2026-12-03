@@ -11,13 +11,51 @@ function validEvent(e,mode){
  if(!['test','production'].includes(mode)||e.businessId!==BUSINESS||e.userType!=='CONSUMER'||!/^[-_A-Za-z0-9]{1,100}$/.test(e.leadId||'')||typeof e.eventId!=='string'||!e.eventId.trim()||e.eventId.length>200||typeof e.text!=='string'||!e.text.trim()||e.text.length>8000||typeof (e.original||'')!=='string'||(e.original||'').length>8000)throw Error('Invalid Yelp event');
  if(mode==='test'&&e.leadId!==DUMMY)throw Error('Only the owned dummy lead is enabled');
 }
-export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString()}){
+export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms))}){
  const source=fingerprint(pricing);
+ function identityError(check){const error=Error('Lead contact identity mismatch: '+check);error.contactCheck=check;return error;}
+ function missingContact(){const error=Error('Lead contact not found yet');error.contactCheck='missing';error.retryable=true;return error;}
+ function validateContact(c,lead,expectedId){
+  if(!c)throw missingContact();
+  if(!c.id||(expectedId&&c.id!==expectedId))throw identityError('id');
+  if(c.locationId!==LOCATION)throw identityError('location');
+  if(!Array.isArray(c.tags)||!c.tags.includes(tag(lead)))throw identityError('tag');
+  return c;
+ }
+ function logContact(j,error,attempt,retrying){
+  console.error(JSON.stringify({source:'yelp-contact',leadId:j.leadId,contactId:j.contactId||'',eventId:j.eventId||'',phase:j.phase||'',check:error.contactCheck||'request',attempt,retrying}));
+ }
+ async function fetchStoredContact(id){
+  try{
+   const data=await api('/contacts/'+encodeURIComponent(id));
+   const c=data?.contact||(data?.id?data:null);
+   if(!c)throw missingContact();
+   return c;
+  }catch(error){
+   if(error.contactCheck)throw error;
+   if(/\b404\b/.test(String(error.message||error)))throw missingContact();
+   const failed=Error('Lead contact lookup failed');failed.contactCheck='request';failed.retryable=true;throw failed;
+  }
+ }
+ async function loadStoredContact(j){
+  if(!j?.contactId)throw identityError('id');
+  let last;
+  for(let attempt=1;attempt<=3;attempt++){
+   try{return validateContact(await fetchStoredContact(j.contactId),j.leadId,j.contactId);}
+   catch(error){
+    last=error;const retrying=error.retryable===true&&attempt<3;
+    logContact(j,error,attempt,retrying);
+    if(!retrying)throw error;
+    await pause(attempt===1?250:750);
+   }
+  }
+  throw last;
+ }
  async function getContact(lead,create=false){
   const d=await api('/contacts/search','POST',{locationId:LOCATION,page:1,pageLimit:2,filters:[{field:'tags',operator:'eq',value:tag(lead)}]});
   if(d.contacts?.length>1)throw Error('Ambiguous lead contact');let c=d.contacts?.[0];
   if(!c&&create)c=(await api('/contacts/','POST',{locationId:LOCATION,firstName:'Yelp inquiry',lastName:lead,source:'Yelp',type:'lead',dnd:true,tags:[tag(lead),'lux-yelp-ai',...(lead===DUMMY?['lux-yelp-dummy-test']:[])]})).contact;
-  if(!c?.id||c.locationId!==LOCATION||!c.tags?.includes(tag(lead)))throw Error('Lead contact identity mismatch');return c;
+  return validateContact(c,lead);
  }
  async function readState(c,lead){
   const notes=(await api(`/contacts/${c.id}/notes`)).notes||[];
@@ -88,7 +126,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
  async function authorize(key,{inspect=false}={}){
   const j=await store.get(key);if(!j||j.phase!=='ready'||j.fingerprint!==source)return suppressed(j?.leadId||'','Draft is not ready to send');
   if(mode==='test'&&j.leadId!==DUMMY)throw Error('Non-dummy send blocked');
-  const c=await getContact(j.leadId),s=await readState(c,j.leadId),q=await store.attention(j.leadId);
+  const c=await loadStoredContact(j),s=await readState(c,j.leadId),q=await store.attention(j.leadId);
   const unseen=await store.unhandledIncoming(j.leadId,j.eventId,s.processedEventIds);
   if(inspect)return {inspectionOnly:true,customerMessagesSent:0,phase:j.phase,contactId:c.id,pending:s.pending||null,stopped:!!s.stopped,humanOwned:!!s.humanOwned,attention: q||null,unhandledEvents:unseen.map(e=>e.eventId),candidate:j.result?.candidate,review:j.result?.attempts?.at(-1)?.review};
   if(unseen.length){
@@ -109,7 +147,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   const key='agent-job:'+hash(JSON.stringify([BUSINESS,input.leadId,input.eventId])),j=await store.get(key);
   if(!j||j.contactId!==input.contactId||input.reply!==j.reply||!(input.yelpSuccess===true||input.yelpMessageId))throw Error('Yelp send receipt does not match the staged reply');
   if(j.phase==='sent')return {recorded:true,duplicate:true};if(j.phase!=='sending')throw Error('Send was not authorized');
-  const c=await getContact(j.leadId),s=await readState(c,j.leadId);
+  const c=await loadStoredContact(j),s=await readState(c,j.leadId);
   if(!s.processedEventIds.includes(j.eventId)){
    if(s.pending?.agentJob!==key)throw Error('Pending receipt mismatch');
    s.messages.push({role:'assistant',content:j.reply,at:now(),eventId:'reply:'+j.eventId});s.processedEventIds.push(j.eventId);delete s.pending;

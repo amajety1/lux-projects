@@ -5,10 +5,19 @@ const pricing='Approved retail source. '.repeat(8)+'Roof panel wrap is $400.';
 const candidate={action:'reply',reply:'A gloss-black roof wrap is typically about $400.',handoff:false,handoffReason:'',understood:{vehicle:'Civic',request:'roof wrap',scope:'roof',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'roof wrap'}]};
 const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUMER',text:'Gloss black roof wrap for a Civic?'};
  function setup({draft=candidate,audit=true,mode='test',complete,produce}={}){
- const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[];let calls=0;
+ const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[],apiLog=[];let calls=0;
+ const control={misses:0,replace:null};
  const api=async(path,method='GET',body)=>{
-  if(path==='/contacts/search')return {contacts};
+  apiLog.push({path,method});
+  if(path==='/contacts/search')return {contacts:contacts.filter(c=>!c.hiddenFromSearch)};
   if(path==='/contacts/'){const c={...body,id:'contact1'};contacts.push(c);return {contact:c};}
+  if(method==='GET'&&/^\/contacts\/[^/]+$/.test(path)){
+   const id=decodeURIComponent(path.slice('/contacts/'.length));
+   if(control.misses>0){control.misses--;throw Error('GHL GET '+path+' returned 404');}
+   const found=contacts.find(c=>c.id===id);
+   if(!found)throw Error('GHL GET '+path+' returned 404');
+   return {contact:control.replace?{...found,...control.replace,tags:control.replace.tags||found.tags}:found};
+  }
   if(path.endsWith('/notes')){if(method==='POST'){notes.push({body:body.body});return {note:{id:String(notes.length)}};}return {notes};}
   if(path.endsWith('/tags')){contacts[0].tags.push(...body.tags);return {};}
   if(path.endsWith('/tasks'))return {task:{id:'task1',assignedTo:body.assignedTo}};
@@ -16,8 +25,8 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
  };
  const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async attention(lead){return queue.get(lead);},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
- const w=createWorkflow({api,store,pricing,mode,complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{})});
- return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls};
+ const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{})});
+ return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control};
 }
 test('exact candidate -> single authorization -> confirmed receipt; retries never send twice',async()=>{
  const x=setup(),p=await x.w.prepare(event);assert.equal(p.action,'reply');const key=JSON.parse(p.plan_json).job_key;
@@ -103,6 +112,40 @@ test('the notes answer is the reply that can be authorized',async()=>{
  const x=setup({produce:async()=>({status:'awaiting_human_review',candidate:{action:'reply',reply,handoff:false,handoffReason:'',understood:{},evidence:[]},attempts:[{review:{pass:true,failures:[]}}]})});
  const p=await x.w.prepare(event);assert.equal(JSON.parse(p.plan_json).reply,reply);assert.equal(x.calls(),0);
  assert.equal((await x.w.authorize(JSON.parse(p.plan_json).job_key)).reply,reply);
+});
+test('stored contact authorizes and finishes when tag search cannot see it yet',async()=>{
+ const lead='indexed-later-lead',live={...event,leadId:lead,eventId:'evt-live'};
+ const x=setup({mode:'production'});
+ const p=await x.w.prepare(live);assert.equal(p.action,'reply');assert.equal(x.contacts.length,1);
+ x.contacts[0].hiddenFromSearch=true;
+ const searches=x.apiLog.filter(call=>call.path==='/contacts/search').length;
+ const key=JSON.parse(p.plan_json).job_key;
+ assert.equal((await x.w.authorize(key)).action,'reply');
+ assert.equal(x.apiLog.filter(call=>call.path==='/contacts/search').length,searches);
+ assert.equal(x.contacts.length,1);
+ const receipt={leadId:lead,eventId:live.eventId,contactId:p.contact_id,reply:candidate.reply,yelpSuccess:true};
+ assert.equal((await x.w.finish(receipt)).recorded,true);
+ assert.equal((await x.w.finish(receipt)).duplicate,true);
+ assert.equal((await x.w.authorize(key)).action,'stop');
+ const job=await x.store.get(key);assert.equal(job.phase,'sent');
+});
+test('a direct contact read that is briefly missing retries without creating another contact',async()=>{
+ const x=setup(),p=await x.w.prepare(event);x.control.misses=2;
+ const key=JSON.parse(p.plan_json).job_key;
+ assert.equal((await x.w.authorize(key)).reply,candidate.reply);
+ assert.equal(x.contacts.length,1);
+ assert.equal(x.apiLog.filter(call=>call.method==='GET'&&/^\/contacts\/[^/]+$/.test(call.path)).length,3);
+});
+test('wrong contact id, location, or tag blocks authorization and does not create a replacement',async()=>{
+ for(const [replace,check] of [[{id:'other-contact'},'id'],[{locationId:'other-location'},'location'],[{tags:['lux-yelp-ai']},'tag']]){
+  const x=setup(),p=await x.w.prepare(event);x.control.replace=replace;
+  const key=JSON.parse(p.plan_json).job_key,posts=x.apiLog.filter(call=>call.path==='/contacts/').length;
+  await assert.rejects(x.w.authorize(key),new RegExp('identity mismatch: '+check));
+  assert.equal((await x.store.get(key)).phase,'ready');
+  assert.equal(x.contacts.length,1);
+  assert.equal(x.apiLog.filter(call=>call.path==='/contacts/').length,posts);
+  assert.equal(x.apiLog.filter(call=>call.method==='GET'&&/^\/contacts\/[^/]+$/.test(call.path)).length,1);
+ }
 });
 test('send inspection reads the same state without advancing a job or writing contacts',async()=>{
  const x=setup(),p=await x.w.prepare(event),key=JSON.parse(p.plan_json).job_key;
