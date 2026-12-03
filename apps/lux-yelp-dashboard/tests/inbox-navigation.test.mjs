@@ -59,6 +59,20 @@ test('polling preserves selected chat and a typed draft as new messages arrive',
 test('canceling the unsaved-text prompt stays in the current chat',async()=>{const p=await inbox();p.get('#draft').value='Keep this draft';p.get('#draft').oninput();p.confirm(false);p.click('yelp:B');assert.equal(p.selected(),'yelp:A');assert.equal(p.get('#draft').value,'Keep this draft');p.confirm(true);p.click('yelp:B');assert.equal(p.selected(),'yelp:B');assert.equal(p.get('#draft').value,'');});
 test('clicking the selected chat keeps the draft; navigation waits during an active action',async()=>{const p=await inbox();p.get('#draft').value='Keep';p.get('#draft').oninput();p.click('yelp:A');assert.equal(p.get('#draft').value,'Keep');assert.equal(vm.runInContext('dirty',p.ctx),true);vm.runInContext('busy=true',p.ctx);p.click('yelp:B');assert.equal(p.selected(),'yelp:A');});
 test('each message shows its available timestamp or an explicit missing-time label',async()=>{const p=await inbox();const render=m=>vm.runInContext('message('+JSON.stringify(m)+')',p.ctx);for(const field of ['at','sentAt','receivedAt']){const r=render({role:field==='sentAt'?'assistant':'user',content:'Hello',[field]:'2026-12-01T17:33:00Z'});assert.match(r,/<time datetime="2026-12-01T17:33:00Z"/);assert.match(r,/Dec 1, 2026, 12:33 PM EST/);assert.match(r,/Hello[\s\S]*<time/);}assert.match(render({role:'user',content:'Old message'}),/Timestamp unavailable/)});
+test('each Lux message is marked agent or manual on its own timestamp',async()=>{
+ const p=await inbox();
+ const render=m=>vm.runInContext('message('+JSON.stringify(m)+')',p.ctx);
+ const agent=render({role:'assistant',content:'Full car is $250.',eventId:'reply:evt-1',sentAt:'2026-12-03T01:47:00Z'});
+ const person=render({role:'assistant',content:'Sending that quote now.',eventId:'manual:job-1',sentAt:'2026-12-03T02:10:00Z'});
+ const yelp=render({role:'assistant',content:'Typed in the Yelp app.',eventId:'yelp-event-9',at:'2026-12-03T03:00:00Z'});
+ const customer=render({role:'user',content:'How much?',eventId:'cust-1',at:'2026-12-03T01:40:00Z'});
+ assert.match(agent,/Agent delivered/);assert.match(agent,/Dec 2, 2026, 8:47 PM EST/);assert.doesNotMatch(agent,/Sent manually/);
+ assert.match(person,/Sent manually/);assert.doesNotMatch(person,/Agent delivered/);
+ assert.match(yelp,/Sent manually/);
+ assert.match(customer,/Received/);assert.match(customer,/Dec 2, 2026, 8:40 PM EST/);assert.doesNotMatch(customer,/Agent delivered|Sent manually/);
+ const merged=render({role:'assistant',content:'Full car is $250.',eventId:'reply:evt-1',eventIds:['reply:evt-1','yelp-echo'],sentAt:'2026-12-03T01:47:00Z'});
+ assert.match(merged,/Agent delivered/);assert.doesNotMatch(merged,/Sent manually/);
+});
 test('customer forms show Try again with agent and hand the form to the test page',async()=>{
  const conversations=[{id:'yelp:form',leadId:'form',customerName:'Form Customer',name:'Form Customer',source:'live',updated:'2026-12-01T12:00:00Z',messages:[{role:'user',content:formText,eventId:'form-1',at:'2026-12-01T12:00:00Z'},{role:'assistant',content:'Previous agent reply',eventId:'reply-1',at:'2026-12-01T12:01:00Z'}]}];
  const p=await inbox(conversations);
