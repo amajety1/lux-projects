@@ -22,7 +22,7 @@ test('a confirmed automatic reply is the label until something newer happens',()
 
 test('a failed automatic send stays open until a person sends, then a later automatic reply replaces that',()=>{
  const failed=conversationStatus({messages:[customer('2026-12-03T17:00:00Z')],jobs:[failedJob('2026-12-03T17:00:20Z','Lead contact identity mismatch')],now});
- assert.equal(failed.label,'Delivery failed, manual required');
+ assert.equal(failed.label,'Delivery failed, manual reply required');
  assert.match(failed.description,/identity mismatch/);
  assert.equal(failed.needsReview,true);
  const fixed=conversationStatus({messages:[customer('2026-12-03T17:00:00Z'),manual('2026-12-03T17:10:00Z')],jobs:[failedJob('2026-12-03T17:00:20Z','Lead contact identity mismatch')],manual:[{status:'sent',sentAt:'2026-12-03T17:10:00Z'}],now});
@@ -37,7 +37,7 @@ test('a failed automatic send stays open until a person sends, then a later auto
   messages:[customer('2026-12-03T17:00:00Z'),manual('2026-12-03T17:10:00Z'),customer('2026-12-03T17:30:00Z')],
   jobs:[failedJob('2026-12-03T17:00:20Z','old'),failedJob('2026-12-03T17:30:20Z','Yelp did not accept the reply')],
   manual:[{status:'sent',sentAt:'2026-12-03T17:10:00Z'}],now});
- assert.equal(failedAgain.label,'Delivery failed, manual required');
+ assert.equal(failedAgain.label,'Delivery failed, manual reply required');
  assert.match(failedAgain.description,/did not accept/);
 });
 
@@ -49,7 +49,7 @@ test('a manual reply that did not repair a failure is labeled on its own',()=>{
 
 test('a customer message stays in generating while its automatic reply is still being written',()=>{
  const writing=conversationStatus({messages:[customer('2026-12-03T17:58:05Z',{eventId:'evt-1'})],jobs:[{phase:'preparing',created:'2026-12-03T17:58:00Z',eventId:'evt-1'}],now});
- assert.equal(writing.label,'Generating reply');
+ assert.equal(writing.label,'Preparing automatic reply');
  assert.match(writing.description,/writing a reply/);
  assert.equal(writing.needsReview,false);
  const newer=conversationStatus({messages:[customer('2026-12-03T17:58:05Z',{eventId:'evt-1'}),customer('2026-12-03T17:59:00Z',{eventId:'evt-2'})],jobs:[{phase:'preparing',created:'2026-12-03T17:58:00Z',eventId:'evt-1'}],now});
@@ -63,7 +63,8 @@ test('an in-progress send is not treated as a failure until it stalls',()=>{
  assert.equal(fresh.label,'Waiting to send');
  assert.equal(fresh.needsReview,false);
  const stalled=conversationStatus({messages:[customer('2026-12-03T17:00:00Z')],jobs:[{phase:'ready',created:'2026-12-03T17:00:10Z'}],now});
- assert.equal(stalled.label,'Delivery failed, manual required');
+ assert.equal(stalled.label,'Delivery failed, manual reply required');
+ assert.equal(conversationStatus({messages:[customer('2026-12-03T17:58:00Z')],jobs:[{phase:'sent',created:'2026-12-03T17:58:10Z',sentAt:'2026-12-03T17:58:20Z'}],paused:true,now}).label,'Bot paused');
  const sending=conversationStatus({messages:[customer('2026-12-03T17:00:00Z')],jobs:[{phase:'sending',created:'2026-12-03T17:00:10Z'}],now});
  assert.equal(sending.label,'Delivery unconfirmed');
  assert.equal(sending.needsReview,true);

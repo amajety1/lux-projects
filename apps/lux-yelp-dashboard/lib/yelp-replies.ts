@@ -16,7 +16,7 @@ async function acquireForHuman(leadId:string,id:string,now:string){
  const lock=await get(key);
  if(typeof lock?.owner!=='string'||!lock.owner.startsWith('agent-job:'))return false;
  // Compete atomically with AI authorization. Never reclaim a sending/uncertain job.
- const cancelled=await env.DB!.prepare("UPDATE cache SET value=json_set(value,'$.phase','cancelled','$.supersededBy',?,'$.updated',?) WHERE key=? AND json_extract(value,'$.phase')='ready' AND json_extract(value,'$.leadId')=?").bind(id,now,lock.owner,leadId).run();
+ const cancelled=await env.DB!.prepare("UPDATE cache SET value=json_set(value,'$.phase','cancelled','$.supersededBy',?,'$.updated',?) WHERE key=? AND json_extract(value,'$.leadId')=? AND json_extract(value,'$.phase') IN ('ready','preparing')").bind(id,now,lock.owner,leadId).run();
  if(!cancelled.meta.changes)return false;
  await env.DB!.prepare("DELETE FROM cache WHERE key=? AND json_extract(value,'$.owner')=?").bind(key,lock.owner).run();
  locked=await acquire();return Boolean(locked.meta.changes);
@@ -37,13 +37,11 @@ export async function yelpReplies(req:Request,user:{userId:string},conversations
   const now=new Date().toISOString(),claimToken=crypto.randomUUID()+crypto.randomUUID();
   const job:any={id,conversationId:c.id,leadId:c.leadId,contactId:c.contactId||'',text,replyHash:hash(text),status:'queued',created:now,updated:now,author:user.userId,expectedUpdated:current.updated,claimHash:hash(claimToken)};
   if(!await acquireForHuman(c.leadId,id,now))return json({error:'Another reply is pending for this conversation. Check its delivery before sending again.'},409);
-  // A permanent human-review entry also suppresses future bot authorization.
-  const q=newAttention(c,{reason:'A person is replying from the inbox.'},user.userId,now);
-  try{await env.DB!.batch([env.DB!.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('yelp-thread:'+c.leadId,JSON.stringify(current)),env.DB!.prepare('INSERT INTO attention_queue(id,value,revision) VALUES(?,?,1) ON CONFLICT(id) DO NOTHING').bind(c.id,JSON.stringify(q)),env.DB!.prepare('INSERT INTO cache(key,value) VALUES(?,?)').bind(id,JSON.stringify(job))]);}
+  // The queue note records who replied. It does not pause the next customer message.
+  const q={...newAttention(c,{reason:'A person is replying from the inbox.'},user.userId,now),history:[{at:now,action:'manual-reply',account:user.userId}]};
+  try{await env.DB!.batch([env.DB!.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('yelp-thread:'+c.leadId,JSON.stringify(current)),env.DB!.prepare("INSERT INTO attention_queue(id,value,revision) VALUES(?,?,1) ON CONFLICT(id) DO UPDATE SET value=json_set(attention_queue.value,'$.updated',?,'$.revision',CAST(attention_queue.revision AS INTEGER)+1,'$.history',json_insert(COALESCE(json_extract(attention_queue.value,'$.history'),json('[]')),'$[#]',json(?))),revision=CAST(attention_queue.revision AS INTEGER)+1").bind(c.id,JSON.stringify(q),now,JSON.stringify({at:now,action:'manual-reply',account:user.userId})),env.DB!.prepare('INSERT INTO cache(key,value) VALUES(?,?)').bind(id,JSON.stringify(job))]);}
   catch(e){await release(job);throw e}
-  try{
-   if(c.contactId&&settings.GHL_TOKEN)await ghlClient(settings.GHL_TOKEN)('/contacts/'+encodeURIComponent(c.contactId)+'/tags','POST',{tags:['lux-yelp-human']});
-  }catch{job.status='failed';job.error='Could not confirm human ownership in GHL.';job.updated=new Date().toISOString();await set(id,job);await release(job);return json({job:publicJob(job)})}
+  if(c.contactId&&settings.GHL_TOKEN){try{await ghlClient(settings.GHL_TOKEN)('/contacts/'+encodeURIComponent(c.contactId)+'/tags','DELETE',{tags:['lux-yelp-human']});}catch{/* an old human tag is not a pause */}}
   try{const r=await fetch(settings.YELP_REPLY_HOOK!,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobId:id,claimToken,claimUrl:new URL('/api/yelp-relay',req.url).href}),signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('Hook not accepted');}
   catch{const latest=await get(id);if(latest?.status==='queued'){latest.status='uncertain';latest.error='Sending connection did not acknowledge. Do not resend until checked.';latest.updated=new Date().toISOString();await set(id,latest)}}
   return json({job:publicJob(await get(id))});

@@ -36,10 +36,12 @@ export async function yelpInbound(req:Request){
    statements.push(db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+v.leadId+':'+v.eventId,JSON.stringify({businessId:BUSINESS,leadId:v.leadId,eventId:v.eventId,text:typeof v.text==='string'&&v.text?v.text:'[Customer sent a photo]',attachments:attachmentsOf(v),at:v.at,receivedAt:now})));
   }
   if(v.role==='assistant'&&!known){
-   const rows=await db.prepare("SELECT value FROM cache WHERE (key LIKE 'agent-job:%' OR key LIKE 'manual-reply:%') AND json_extract(value,'$.leadId')=?").bind(v.leadId).all<{value:string}>();
-   if(!isAuthorizedReplyEcho(v.text,rows.results.map(r=>JSON.parse(r.value)),v.at||now)){
-    const item=newAttention(c,{reason:'A person replied directly in Yelp. Automatic replies are held for this conversation.'},'yelp-human',now);
-    statements.push(db.prepare("INSERT INTO attention_queue(id,value,revision) VALUES(?,?,1) ON CONFLICT(id) DO UPDATE SET value=json_set(attention_queue.value,'$.automationEligible',json('false'),'$.status',CASE WHEN json_extract(attention_queue.value,'$.status')='claimed' THEN 'claimed' ELSE 'open' END,'$.updated',?,'$.revision',CAST(attention_queue.revision AS INTEGER)+1,'$.history',json_insert(json_extract(attention_queue.value,'$.history'),'$[#]',json(?))),revision=CAST(attention_queue.revision AS INTEGER)+1").bind(c.id,JSON.stringify(item),now,JSON.stringify({at:now,action:'human-replied-in-yelp',account:'yelp-human'})));
+   const rows=await db.prepare("SELECT key,value FROM cache WHERE (key LIKE 'agent-job:%' OR key LIKE 'manual-reply:%') AND json_extract(value,'$.leadId')=?").bind(v.leadId).all<{key:string,value:string}>();
+   const jobs=rows.results.map(r=>({key:r.key,...JSON.parse(r.value)}));
+   if(!isAuthorizedReplyEcho(v.text,jobs,v.at||now)){
+    for(const job of jobs)if(job.key.startsWith('agent-job:')&&(job.phase==='ready'||job.phase==='preparing'))statements.push(db.prepare("UPDATE cache SET value=json_set(value,'$.phase','cancelled','$.supersededBy','yelp-human','$.updated',?) WHERE key=? AND json_extract(value,'$.phase')=?").bind(now,job.key,job.phase));
+    const item=newAttention(c,{reason:'A person replied directly in Yelp. This turn is answered. The next customer message still gets an automatic reply.'},'yelp-human',now);
+    statements.push(db.prepare("INSERT INTO attention_queue(id,value,revision) VALUES(?,?,1) ON CONFLICT(id) DO UPDATE SET value=json_set(attention_queue.value,'$.status',CASE WHEN json_extract(attention_queue.value,'$.status')='claimed' THEN 'claimed' ELSE 'open' END,'$.updated',?,'$.revision',CAST(attention_queue.revision AS INTEGER)+1,'$.history',json_insert(COALESCE(json_extract(attention_queue.value,'$.history'),json('[]')),'$[#]',json(?))),revision=CAST(attention_queue.revision AS INTEGER)+1").bind(c.id,JSON.stringify(item),now,JSON.stringify({at:now,action:'human-replied-in-yelp',account:'yelp-human'})));
    }
   }
   // A duplicate marker inserted in the same transaction makes concurrent

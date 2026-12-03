@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {draftReply,VERSION,fingerprint} from './agent.mjs';
 import {LOCATION,OWNER} from './ghl-client.mjs';
-import {attentionBlocksAutomation} from './attention-gate.mjs';
+import {isExplicitPause,releaseAccidentalHold} from './attention-gate.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -62,7 +62,29 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   const states=notes.map(n=>{const m=(n.bodyText||n.body||'').match(/LUX_YELP_STATE_V1:([A-Za-z0-9+/=]+)/);return m?JSON.parse(Buffer.from(m[1],'base64').toString()):null;}).filter(Boolean).sort((a,b)=>b.revision-a.revision);
   const s=states[0]||{revision:0,leadId:lead,messages:[],processedEventIds:[]};
   if(s.leadId!==lead||!Array.isArray(s.messages)||!Array.isArray(s.processedEventIds))throw Error('Lead state mismatch');
-  if(c.tags.includes('lux-yelp-stop'))s.stopped=true;if(c.tags.includes('lux-yelp-human'))s.humanOwned=true;return s;
+  if(c.tags.includes('lux-yelp-stop'))s.stopped=true;
+  // The pause tag is the durable explicit stop. A stored humanOwned flag or
+  // lux-yelp-human tag is an old manual-reply hold and does not survive this read.
+  s.paused=c.tags.includes('lux-yelp-paused');s.humanOwned=false;return s;
+ }
+ async function migrateAccidentalHold(c){
+  if(!c?.tags?.includes('lux-yelp-human'))return;
+  try{await api(`/contacts/${c.id}/tags`,'DELETE',{tags:['lux-yelp-human']});}catch{/* leftover tag is not a pause */}
+  c.tags=c.tags.filter(t=>t!=='lux-yelp-human');
+ }
+ async function acquireLead(lock,key,eventId){
+  if(await store.acquire(lock,key))return true;
+  const owner=(await store.get(lock))?.owner;
+  if(typeof owner==='string'&&owner.startsWith('agent-job:')&&owner!==key){
+   const job=await store.get(owner);
+   // A person or a newer customer message may cancel a draft that has not
+   // been authorized. A send already in flight is left alone.
+   if(job&&job.eventId!==eventId&&job.phase!=='sending'){
+    if(['preparing','ready'].includes(job.phase)&&!await store.transition(owner,job.phase,'cancelled'))return false;
+    await store.release(lock,owner);
+   }
+  }
+  return store.acquire(lock,key);
  }
  async function save(c,s){s.revision++;await api(`/contacts/${c.id}/notes`,'POST',{title:'Yelp responder — processing state',body:statePrefix+Buffer.from(JSON.stringify(s)).toString('base64')});}
  async function snapshot(j,s,status){await store.snapshot({id:'yelp:'+j.leadId,leadId:j.leadId,contactId:j.contactId,name:'Yelp inquiry '+j.leadId,source:j.leadId===DUMMY?'test':'live',email:'',phone:'',status,updated:now(),messages:s.messages,events:s.processedEventIds.length,pending:!!s.pending});}
@@ -76,14 +98,8 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   validEvent(e,mode);const key='agent-job:'+hash(JSON.stringify([BUSINESS,e.leadId,e.eventId]));
   const existing=await store.get(key);if(existing)return response(existing);
   await store.acceptIncoming({...e,receivedAt:now()});
-  const lock='agent-lock:'+e.leadId;if(!await store.acquire(lock,key)){
-   // Preserve a newer customer message when an earlier event is still working.
-   // Its queue flag also cancels the older draft at the final send check.
-   const c=await getContact(e.leadId),s=await readState(c,e.leadId);
-   if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:now()});
-   await alert({leadId:e.leadId,eventId:e.eventId,contactId:c.id},s,'A newer customer message arrived while a prior reply was processing. Review both messages before responding.');
-   return suppressed(e.leadId,'New message saved for human review');
-  }
+  const lock='agent-lock:'+e.leadId;
+  if(!await acquireLead(lock,key,e.eventId))throw Error('Another reply is already being delivered. Retry this customer message.');
   const j={key,leadId:e.leadId,eventId:e.eventId,phase:'preparing',created:now(),version:VERSION,fingerprint:source};let c,s;
   try{
    c=await getContact(e.leadId,true);j.contactId=c.id;s=await readState(c,e.leadId);
@@ -92,10 +108,20 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    }
    if(!s.messages.length&&e.original&&e.original!==e.text)s.messages.push({role:'user',content:e.original});
    s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:now()});
-   const attention=await store.attention(e.leadId);
-   if(s.stopped||s.humanOwned||s.pending||attentionBlocksAutomation(attention)){
-    if(!s.stopped)await alert(j,s,'New customer reply on a conversation held for your response. Review the latest message and existing handling history.');
-    s.processedEventIds.push(e.eventId);await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Human follow-up');await store.release(lock,key);return response(j);
+   await migrateAccidentalHold(c);
+   const rawAttention=await store.attention(e.leadId),released=releaseAccidentalHold(rawAttention,now());
+   if(released&&store.saveAttention)await store.saveAttention(e.leadId,released);
+   const attention=released||rawAttention;
+   if(isExplicitPause(attention))s.paused=true;
+   if(s.pending?.agentJob){
+    const pendingJob=await store.get(s.pending.agentJob);
+    if(!pendingJob||['cancelled','failed','held','sent','suppressed','handoff','stopped'].includes(pendingJob.phase))delete s.pending;
+    else if(pendingJob.phase==='sending')throw Error('Another reply is already being delivered. Retry this customer message.');
+    else if(pendingJob.eventId!==e.eventId&&['preparing','ready'].includes(pendingJob.phase)&&await store.transition(pendingJob.key,pendingJob.phase,'cancelled'))delete s.pending;
+   }
+   if(s.stopped||s.paused){
+    if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
+    await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s);await store.set(key,j);await snapshot(j,s,'Preparing reply');
@@ -105,7 +131,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';
    }else if(!approved||candidate.handoff||candidate.action==='handoff'){
     await alert(j,s,approved?candidate.handoffReason:(result.reason||'Reply could not be verified'),candidate?.reply||'');
-    s.humanOwned=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-human']});
+    // A handoff answers this turn only. It does not pause the next customer message.
     // The dashboard acknowledgement is the primary handoff receipt. GHL task
     // creation is additional visibility; failure cannot turn a hold into a reply.
     try{const task=await api(`/contacts/${c.id}/tasks`,'POST',{title:(mode==='test'?'[DUMMY TEST] ':'')+'Yelp conversation needs your reply',body:`Lead ${e.leadId}. ${candidate?.handoffReason||result.reason||'Draft needs review'}. Open the Lux Yelp inbox.`,dueDate:now(),completed:false,assignedTo:OWNER});j.taskId=task.task?.id||null;}catch{j.taskError=true;}
@@ -114,13 +140,21 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    if(j.phase==='ready'){
     j.reply=candidate.reply;j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
    }else{s.processedEventIds.push(e.eventId);delete s.pending;}
-   await save(c,s);await store.set(key,j);await snapshot(j,s,j.phase==='stopped'?'Opted out':j.attentionDelivered?'Human follow-up':'Ready to reply');
+   await save(c,s);
+   // A manual reply may have cancelled this draft while it was being written.
+   if(!await store.completeDraft(key,j)){delete s.pending;await save(c,s);await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
+   await snapshot(j,s,j.phase==='stopped'?'Opted out':j.attentionDelivered?'Human follow-up':'Ready to reply');
    if(j.phase!=='ready')await store.release(lock,key);return response(j);
   }catch(error){
-   j.phase='failed';j.error=String(error.message||error);
-   // Never manufacture a customer-facing error or release an uncertain send.
-   if(c&&s){try{await alert(j,s,'Automation paused: '+j.error);s.humanOwned=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-human']});await save(c,s);await snapshot(j,s,'Human follow-up');}catch{j.alertFailed=true;}}
-   await store.set(key,j);throw Error('Yelp turn held for internal review');
+   const message=String(error?.message||error);
+   // A send already in flight must be retried later, not recorded as a failed turn.
+   if(/already being delivered/i.test(message)){await store.release(lock,key);throw error;}
+   const current=await store.get(key);
+   if(current?.phase==='cancelled'){await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
+   j.phase='failed';j.error=message;
+   // A failure answers this turn only. It does not pause the next customer message.
+   if(c&&s){try{await alert(j,s,'Automatic reply failed: '+j.error);delete s.pending;await save(c,s);await snapshot(j,s,'Human follow-up');}catch{j.alertFailed=true;}}
+   await store.set(key,j);await store.release(lock,key);throw Error('Yelp turn held for internal review');
   }
  }
  async function authorize(key,{inspect=false}={}){
@@ -131,14 +165,13 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   if(inspect)return {inspectionOnly:true,customerMessagesSent:0,phase:j.phase,contactId:c.id,pending:s.pending||null,stopped:!!s.stopped,humanOwned:!!s.humanOwned,attention: q||null,unhandledEvents:unseen.map(e=>e.eventId),candidate:j.result?.candidate,review:j.result?.attempts?.at(-1)?.review};
   if(unseen.length){
    for(const e of unseen)if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:e.receivedAt});
-   await alert(j,s,'Another customer message arrived while this reply was being prepared. Review the latest messages before responding.',j.reply);
-   s.humanOwned=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-human']});await save(c,s);await snapshot(j,s,'Human follow-up');
-   j.phase='held';await store.set(key,j);return suppressed(j.leadId,'New customer message needs review');
+   await alert(j,s,'Another customer message arrived while this reply was being prepared. This draft was cancelled. The newer message can still get its own automatic reply.',j.reply);
+   await save(c,s);await snapshot(j,s,'Human follow-up');
+   j.phase='held';await store.set(key,j);await store.release('agent-lock:'+j.leadId,key);return suppressed(j.leadId,'Stale draft cancelled');
   }
-  const lastQueueAction=q?.history?.at(-1);
-  const ownUnclaimedAlert=j.attentionDelivered&&q?.automationEventId===j.eventId&&q.status==='open'&&!q.owner&&lastQueueAction?.account==='automation'&&['flagged','automation-alert'].includes(lastQueueAction.action);
-  if(s.stopped||s.processedEventIds.includes(j.eventId)||s.pending?.agentJob!==key||s.pending?.replyHash!==hash(j.reply)||(s.humanOwned&&!j.attentionDelivered)||(attentionBlocksAutomation(q)&&!ownUnclaimedAlert)){
-   j.phase='held';await store.set(key,j);return suppressed(j.leadId,'Human ownership or stop state changed');
+  const claimedThisDraft=q?.status==='claimed'&&q.owner&&q.automationEventId===j.eventId;
+  if(s.stopped||s.paused||isExplicitPause(q)||s.processedEventIds.includes(j.eventId)||s.pending?.agentJob!==key||s.pending?.replyHash!==hash(j.reply)||claimedThisDraft){
+   j.phase='held';await store.set(key,j);return suppressed(j.leadId,'Send stopped for this turn');
   }
   if(!await store.transition(key,'ready','sending'))return suppressed(j.leadId,'Send already started');
   return {action:'reply',reply:j.reply,lead_id:j.leadId,event_id:j.eventId,job_key:key,agent_version:VERSION};

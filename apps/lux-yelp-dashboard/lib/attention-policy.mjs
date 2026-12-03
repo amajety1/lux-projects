@@ -25,6 +25,10 @@ export function updateAttention(previous,input,account,now){
  }else if(input.action==='reopen'){
   if(next.status!=='resolved')throw Error('This conversation is already open.');
   next.status='open';next.owner='';next.resolution='';
+ }else if(input.action==='pause-bot'){
+  next.botPaused=true;if(!next.reason)next.reason='Bot paused from the inbox.';
+ }else if(input.action==='resume-bot'){
+  next.botPaused=false;
  }else throw Error('Unknown queue action.');
  next.updated=now;next.revision++;
  next.history.push({at:now,action:input.action,account,...(input.action==='claim'?{owner:next.owner}:{}),...(input.action==='resolve'?{note:next.resolution}:{})});

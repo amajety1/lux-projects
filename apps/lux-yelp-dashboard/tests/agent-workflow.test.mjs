@@ -19,11 +19,11 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
    return {contact:control.replace?{...found,...control.replace,tags:control.replace.tags||found.tags}:found};
   }
   if(path.endsWith('/notes')){if(method==='POST'){notes.push({body:body.body});return {note:{id:String(notes.length)}};}return {notes};}
-  if(path.endsWith('/tags')){contacts[0].tags.push(...body.tags);return {};}
+  if(path.endsWith('/tags')){const id=decodeURIComponent(path.split('/')[2]);const contact=contacts.find(c=>c.id===id)||contacts[0];contact.tags||=[];if(method==='DELETE')contact.tags=contact.tags.filter(t=>!(body.tags||[]).includes(t));else contact.tags.push(...body.tags);return {};}
   if(path.endsWith('/tasks'))return {task:{id:'task1',assignedTo:body.assignedTo}};
   throw Error('Unexpected API call '+path);
  };
- const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async attention(lead){return queue.get(lead);},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
+ const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async completeDraft(k,v){const current=values.get(k);if(!current||current.phase!=='preparing')return false;values.set(k,structuredClone(v));return true;},async attention(lead){return queue.get(lead);},async saveAttention(lead,item){queue.set(lead,structuredClone(item));},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
  const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{})});
  return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control};
@@ -38,33 +38,53 @@ test('exact candidate -> single authorization -> confirmed receipt; retries neve
  assert.equal(x.snapshots.at(-1).messages.at(-1).content,candidate.reply);
 });
 test('semantic reviewer failure delivers internal draft and suppresses customer send',async()=>{
- const x=setup({audit:false});assert.equal((await x.w.prepare(event)).action,'stop');assert.ok(x.queue.get(DUMMY));assert.ok(x.contacts[0].tags.includes('lux-yelp-human'));assert.equal(x.snapshots.at(-1).messages.length,1);
+ let n=0;
+ const x=setup({produce:async()=>{n++;return n===1?{status:'needs_review',reason:'Reply could not be verified',candidate,attempts:[{review:{pass:false,failures:['Incorrect scope'],evidence:'test'}}]}:{status:'awaiting_human_review',candidate,attempts:[{review:{pass:true,failures:[],evidence:'test'}}]};}});
+ assert.equal((await x.w.prepare(event)).action,'stop');assert.ok(x.queue.get(DUMMY));assert.equal(x.contacts[0].tags.includes('lux-yelp-human'),false);assert.equal(x.snapshots.at(-1).messages.length,1);
+ assert.equal((await x.w.prepare({...event,eventId:'after-review-failure',text:'What about the doors?'})).action,'reply');
 });
-test('a useful price plus handoff can send once, subsequent turns are held',async()=>{
+test('a useful price plus handoff can send once, and the next customer message is automatic',async()=>{
  const x=setup({draft:{...candidate,handoff:true,handoffReason:'Customer requests same-day availability'}}),p=await x.w.prepare(event);assert.equal(p.action,'reply');const key=JSON.parse(p.plan_json).job_key;
- assert.equal((await x.w.authorize(key)).action,'reply');assert.equal((await x.w.prepare({...event,eventId:'later'})).action,'stop');
+ assert.equal((await x.w.authorize(key)).action,'reply');
+ await x.w.finish({leadId:DUMMY,eventId:event.eventId,contactId:p.contact_id,reply:candidate.reply,yelpSuccess:true});
+ assert.equal((await x.w.prepare({...event,eventId:'later'})).action,'reply');
+ assert.equal(x.contacts[0].tags.includes('lux-yelp-human'),false);
 });
 test('a person claiming the queued draft before dispatch prevents the send',async()=>{
  const x=setup({draft:{...candidate,handoff:true,handoffReason:'Confirm availability'}}),p=await x.w.prepare(event);x.queue.get(DUMMY).status='claimed';x.queue.get(DUMMY).owner='Serkan';
  assert.equal((await x.w.authorize(JSON.parse(p.plan_json).job_key)).action,'stop');
 });
-test('human attention pre-existing before model execution blocks inference',async()=>{
- const x=setup();x.queue.set(DUMMY,{status:'open'});assert.equal((await x.w.prepare(event)).action,'stop');assert.equal(x.calls(),0);
- assert.equal(x.snapshots.at(-1).messages.at(-1).content,event.text);assert.equal(x.snapshots.at(-1).messages.at(-1).eventId,event.eventId);
+test('a review flag does not block inference, and an explicit pause does',async()=>{
+ const x=setup();x.queue.set(DUMMY,{status:'open',automationEligible:false,reason:'Needs review',history:[{action:'flagged',account:'automation'}],revision:2});
+ assert.equal((await x.w.prepare(event)).action,'reply');assert.equal(x.calls(),1);
+ const paused=setup();paused.queue.set(DUMMY,{status:'open',botPaused:true,history:[{action:'pause-bot',account:'Serkan'}],revision:1});
+ assert.equal((await paused.w.prepare(event)).action,'stop');assert.equal(paused.calls(),0);
+ assert.equal(paused.snapshots.at(-1).messages.at(-1).content,event.text);
 });
-test('passive inbox notification permits automatic reply; human edits still block it',async()=>{
+test('passive inbox notification permits automatic reply; a later note does not pause it',async()=>{
  const x=setup();x.queue.set(DUMMY,{status:'open',automationEligible:true,owner:'',draft:'',history:[{action:'flagged',account:'yelp-sync'}]});
  const p=await x.w.prepare(event);assert.equal(p.action,'reply');assert.equal(x.calls(),1);
  x.queue.get(DUMMY).history.push({action:'note',account:'Serkan'});
- assert.equal((await x.w.authorize(JSON.parse(p.plan_json).job_key)).action,'stop');
+ const key=JSON.parse(p.plan_json).job_key;
+ assert.equal((await x.w.authorize(key)).action,'reply');
+ await x.w.finish({leadId:DUMMY,eventId:event.eventId,contactId:p.contact_id,reply:candidate.reply,yelpSuccess:true});
+ x.queue.get(DUMMY).botPaused=true;x.queue.get(DUMMY).history.push({action:'pause-bot',account:'Serkan'});
+ assert.equal((await x.w.prepare({...event,eventId:'while-paused'})).action,'stop');assert.equal(x.calls(),1);
 });
-test('resolved passive notice allows later turns, but resolved human work stays held',async()=>{
- const {attentionBlocksAutomation}=await import('../lib/yelp-agent/attention-gate.mjs');
+test('only an explicit pause blocks automation; manual holds and review flags do not',async()=>{
+ const {attentionBlocksAutomation,isExplicitPause,releaseAccidentalHold}=await import('../lib/yelp-agent/attention-gate.mjs');
  const q={status:'resolved',automationEligible:true,history:[{action:'flagged',account:'yelp-sync'},{action:'auto-replied',account:'yelp-sync'}]};
  assert.equal(attentionBlocksAutomation(q),false);
- assert.equal(attentionBlocksAutomation({...q,draft:'Human draft'}),true);
- assert.equal(attentionBlocksAutomation({...q,history:[...q.history,{action:'resolve',account:'Serkan'}]}),true);
- assert.equal(attentionBlocksAutomation({...q,automationEligible:false}),true);
+ assert.equal(attentionBlocksAutomation({...q,draft:'Human draft'}),false);
+ assert.equal(attentionBlocksAutomation({...q,history:[...q.history,{action:'resolve',account:'Serkan'}]}),false);
+ assert.equal(attentionBlocksAutomation({...q,automationEligible:false}),false);
+ const paused={botPaused:true,history:[{action:'pause-bot',account:'Serkan'}]};
+ assert.equal(isExplicitPause(paused),true);
+ assert.equal(isExplicitPause({botPaused:true,history:[{action:'pause-bot'},{action:'resume-bot'}]}),false);
+ const held={id:'yelp:G0VjcalVINKMtwAPoNHicQ',revision:4,automationEligible:false,history:[{action:'human-replied-in-yelp',account:'yelp-human'}]};
+ const released=releaseAccidentalHold(held,'2026-12-03T18:00:00Z');
+ assert.equal(released.automationEligible,true);assert.equal(released.history.at(-1).action,'release-accidental-hold');
+ assert.equal(releaseAccidentalHold({...held,history:[...held.history,{action:'pause-bot'}],botPaused:true},'now'),null);
 });
 test('business echoes recognize Yelp punctuation changes but an actual human reply stays distinct',async()=>{
  const {isAuthorizedReplyEcho}=await import('../lib/yelp-agent/attention-gate.mjs');
@@ -89,10 +109,12 @@ test('failed attention delivery leaves the event held and cannot authorize',asyn
 test('test boundary, business identity and event payload validation reject before mutation',async()=>{
  const x=setup();await assert.rejects(x.w.prepare({...event,leadId:'real-lead'}));await assert.rejects(x.w.prepare({...event,businessId:'other'}));await assert.rejects(x.w.prepare({...event,userType:'BUSINESS'}));assert.equal(x.contacts.length,0);
 });
-test('new incoming message while a draft is ready prevents the stale send and reaches attention',async()=>{
+test('new incoming message while a draft is ready cancels that draft and answers the new message',async()=>{
  const x=setup(),p=await x.w.prepare(event);const next={...event,eventId:'newer',text:'Actually, I only need the two front door windows.'};
- assert.equal((await x.w.prepare(next)).action,'stop');assert.equal(x.queue.get(DUMMY).messages.at(-1).content,next.text);
+ const second=await x.w.prepare(next);assert.equal(second.action,'reply');assert.equal(JSON.parse(second.plan_json).reply,candidate.reply);
  assert.equal((await x.w.authorize(JSON.parse(p.plan_json).job_key)).action,'stop');
+ assert.equal((await x.store.get(JSON.parse(p.plan_json).job_key)).phase,'cancelled');
+ assert.equal(x.contacts[0].tags.includes('lux-yelp-human'),false);
 });
 test('snapshot preserves incoming messages received during a pending send without duplicates',async()=>{
  const {mergeIncoming}=await import('../lib/yelp-agent/snapshot.mjs');
@@ -152,4 +174,62 @@ test('send inspection reads the same state without advancing a job or writing co
  const before=JSON.stringify({values:[...x.values],notes:x.notes,queue:[...x.queue],contacts:x.contacts,snapshots:x.snapshots});
  const result=await x.w.authorize(key,{inspect:true});assert.equal(result.inspectionOnly,true);assert.equal(result.phase,'ready');assert.equal(result.customerMessagesSent,0);
  assert.equal(JSON.stringify({values:[...x.values],notes:x.notes,queue:[...x.queue],contacts:x.contacts,snapshots:x.snapshots}),before);
+});
+test('a manual hold does not block the next customer message or replay the old event',async()=>{
+ const x=setup(),first=await x.w.prepare(event),key=JSON.parse(first.plan_json).job_key;
+ await x.w.authorize(key);
+ await x.w.finish({leadId:DUMMY,eventId:event.eventId,contactId:first.contact_id,reply:candidate.reply,yelpSuccess:true});
+ x.contacts[0].tags.push('lux-yelp-human');
+ x.queue.set(DUMMY,{id:'yelp:'+DUMMY,revision:4,automationEligible:false,status:'open',history:[{action:'human-replied-in-yelp',account:'yelp-human'}]});
+ const calls=x.calls();
+ assert.equal((await x.w.prepare(event)).action,'stop');
+ assert.equal(x.calls(),calls);
+ const next=await x.w.prepare({...event,eventId:'qsK8RLu_MHeXnI8asucXNA',text:'Are you open Saturday?'});
+ assert.equal(next.action,'reply');
+ assert.equal(x.contacts[0].tags.includes('lux-yelp-human'),false);
+ assert.equal(x.queue.get(DUMMY).automationEligible,true);
+ assert.equal(x.queue.get(DUMMY).history.at(-1).action,'release-accidental-hold');
+ assert.equal((await x.w.prepare({...event,eventId:'qsK8RLu_MHeXnI8asucXNA',text:'Are you open Saturday?'})).plan_json,next.plan_json);
+});
+test('explicit pause stops the next message and resume allows the one after it',async()=>{
+ const x=setup(),first=await x.w.prepare(event);
+ await x.w.authorize(JSON.parse(first.plan_json).job_key);
+ await x.w.finish({leadId:DUMMY,eventId:event.eventId,contactId:first.contact_id,reply:candidate.reply,yelpSuccess:true});
+ x.contacts[0].tags.push('lux-yelp-paused');
+ x.queue.set(DUMMY,{botPaused:true,history:[{action:'pause-bot',account:'Serkan'}],revision:1});
+ const calls=x.calls();
+ assert.equal((await x.w.prepare({...event,eventId:'during-pause',text:'Hello?'})).action,'stop');
+ assert.equal(x.calls(),calls);
+ assert.ok(x.contacts[0].tags.includes('lux-yelp-paused'));
+ assert.equal((await x.w.prepare({...event,eventId:'during-pause',text:'Hello?'})).action,'stop');
+ x.contacts[0].tags=x.contacts[0].tags.filter(t=>t!=='lux-yelp-paused');
+ x.queue.set(DUMMY,{botPaused:false,history:[{action:'pause-bot'},{action:'resume-bot'}],revision:2});
+ assert.equal((await x.w.prepare({...event,eventId:'after-resume',text:'Still there?'})).action,'reply');
+});
+test('an opt-out stays stopped while an accidental human tag is removed',async()=>{
+ const x=setup();await x.w.prepare(event);
+ x.contacts[0].tags.push('lux-yelp-stop','lux-yelp-human');
+ const calls=x.calls();
+ assert.equal((await x.w.prepare({...event,eventId:'after-stop',text:'Never mind'})).action,'stop');
+ assert.equal(x.calls(),calls);
+ assert.ok(x.contacts[0].tags.includes('lux-yelp-stop'));
+ assert.equal(x.contacts[0].tags.includes('lux-yelp-human'),false);
+});
+test('cancelling a draft while it is being written does not block the next customer message',async()=>{
+ let started,release;const startedP=new Promise(r=>{started=r;}),gate=new Promise(r=>{release=r;});
+ const x=setup({produce:async()=>{started();await gate;return {status:'awaiting_human_review',candidate,attempts:[{review:{pass:true,failures:[]}}]};}});
+ const pending=x.w.prepare(event);await startedP;
+ const job=[...x.values.values()].find(v=>v.phase==='preparing');assert.ok(job);job.phase='cancelled';release();
+ assert.equal((await pending).action,'stop');
+ assert.equal((await x.w.prepare({...event,eventId:'next-after-manual',text:'What about ceramic?'})).action,'reply');
+});
+test('a send already in flight is not cancelled, and a duplicate receipt is not a second send',async()=>{
+ const x=setup(),p=await x.w.prepare(event),key=JSON.parse(p.plan_json).job_key;
+ assert.equal((await x.w.authorize(key)).action,'reply');
+ await assert.rejects(x.w.prepare({...event,eventId:'during-send',text:'One more thing'}),/already being delivered/);
+ const receipt={leadId:DUMMY,eventId:event.eventId,contactId:p.contact_id,reply:candidate.reply,yelpSuccess:true};
+ assert.equal((await x.w.finish(receipt)).recorded,true);
+ assert.equal((await x.w.finish(receipt)).duplicate,true);
+ assert.equal((await x.w.prepare(event)).action,'stop');
+ assert.equal((await x.store.get(key)).phase,'sent');
 });

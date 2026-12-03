@@ -6,7 +6,7 @@ function result(label,description,needsReview,at){return {label,description,need
 
 // Latest event wins. A review-queue flag is not an input: a later customer
 // message, automatic send, or manual send replaces whatever came before it.
-export function conversationStatus({messages=[],jobs=[],manual=[],now=Date.now()}={}){
+function statusForTurn({messages=[],jobs=[],manual=[],now=Date.now()}={}){
  const events=[];
  const customerAt=new Map();
  for(const m of messages||[])if(m.role==='user'&&m.eventId){const t=time(m.at||m.sentAt||m.receivedAt);if(t)customerAt.set(String(m.eventId),Math.max(customerAt.get(String(m.eventId))||0,t));}
@@ -56,9 +56,15 @@ export function conversationStatus({messages=[],jobs=[],manual=[],now=Date.now()
  }
  if(last.kind==='manual-pending')return result('Sending manual reply','A manual reply is waiting for Yelp to confirm delivery.',false,last.t);
  if(last.kind==='sending')return result('Sending automatic reply','The send was authorized. Waiting for Yelp confirmation.',false,last.t);
- if(last.kind==='preparing')return result(last.phase==='ready'?'Waiting to send':'Generating reply',last.phase==='ready'?'The reply is written and waiting for Yelp to accept it.':'The agent is writing a reply to the latest message. Nothing has been sent yet.',false,last.t);
+ if(last.kind==='preparing')return result(last.phase==='ready'?'Waiting to send':'Preparing automatic reply',last.phase==='ready'?'The reply is written and waiting for Yelp to accept it.':'The agent is writing a reply to the latest message. Nothing has been sent yet.',false,last.t);
  if(last.kind==='unconfirmed')return result('Delivery unconfirmed',last.manual?'A manual reply may have been sent. Check Yelp before sending again.':'The send was authorized, but Yelp has not confirmed delivery. Check before sending again.',true,last.t);
  if(last.kind==='held')return result('Automatic reply held','Automatic sending is held. See the conversation’s review note.',false,last.t);
  const why=last.detail?String(last.detail):'';
- return result('Delivery failed, manual required','The automatic reply did not reach Yelp. A person needs to send the reply.'+(why?' '+why:''),true,last.t);
+ return result('Delivery failed, manual reply required','The automatic reply did not reach Yelp. A person needs to send the reply.'+(why?' '+why:''),true,last.t);
+}
+export function conversationStatus(options={}){
+ const turn=statusForTurn(options);
+ const base={...turn,paused:false,turnLabel:turn.label,turnDescription:turn.description,turnNeedsReview:turn.needsReview};
+ if(!options.paused)return base;
+ return {...base,paused:true,label:'Bot paused',description:'Automatic replies are off until someone resumes the bot.'};
 }

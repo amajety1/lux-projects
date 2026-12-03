@@ -35,6 +35,8 @@ export async function agentRuntime(req:Request){
   async acquire(key:string,owner:string){const r=await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind(key,JSON.stringify({owner,created:new Date().toISOString()})).run();return r.meta.changes===1;},
   async release(key:string,owner:string){await db.prepare("DELETE FROM cache WHERE key=? AND json_extract(value,'$.owner')=?").bind(key,owner).run();},
   async transition(key:string,from:string,to:string){const r=await db.prepare("UPDATE cache SET value=json_set(value,'$.phase',?) WHERE key=? AND json_extract(value,'$.phase')=?").bind(to,key,from).run();return r.meta.changes===1;},
+  async completeDraft(key:string,job:any){const r=await db.prepare("UPDATE cache SET value=? WHERE key=? AND json_extract(value,'$.phase')='preparing'").bind(JSON.stringify(job),key).run();return r.meta.changes===1;},
+  async saveAttention(lead:string,item:any){await db.prepare('UPDATE attention_queue SET value=?,revision=? WHERE id=? AND CAST(revision AS INTEGER)=?').bind(JSON.stringify(item),String(item.revision),'yelp:'+lead,Number(item.revision)-1).run();},
   async attention(lead:string){const r=await db.prepare('SELECT value FROM attention_queue WHERE id=?').bind('yelp:'+lead).first<{value:string}>();return r?JSON.parse(r.value):null;},
   async resolvePassiveNotice(lead:string,eventId:string){
    const row=await db.prepare('SELECT value,revision FROM attention_queue WHERE id=?').bind('yelp:'+lead).first<{value:string;revision:number}>();if(!row)return;
