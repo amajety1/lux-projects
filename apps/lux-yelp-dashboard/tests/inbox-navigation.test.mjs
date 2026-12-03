@@ -79,6 +79,22 @@ test('plain chat messages do not get a form replay button',async()=>{
  assert.doesNotMatch(p.get('#detail').innerHTML,/Try again with agent/);
  assert.equal(p.get('#thread').tryButtons?.length||0,0);
 });
+test('the chat label follows the latest send instead of a stuck review flag',async()=>{
+ const failed={label:'Delivery failed, manual required',description:'The automatic reply did not reach Yelp. A person needs to send the reply.',needsReview:true,at:'2026-12-03T17:00:20.000Z'};
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-03T17:00:00Z',activity:failed,messages:[{role:'user',content:'Inquiry A',eventId:'A',at:'2026-12-03T17:00:00Z'}]}]);
+ assert.match(p.get('#detail').innerHTML,/Delivery failed, manual required/);
+ assert.match(p.get('#detail').innerHTML,/did not reach Yelp/);
+ assert.match(p.get('#list').innerHTML,/Delivery failed, manual required/);
+ vm.runInContext("outbox=[{id:'manual-reply:1',conversationId:'yelp:A',status:'sent',sentAt:'2026-12-03T17:10:00.000Z',updated:'2026-12-03T17:10:00.000Z',text:'Fixed quote'}];render();detail(true)",p.ctx);
+ assert.match(p.get('#detail').innerHTML,/Manually fixed/);
+ assert.doesNotMatch(p.get('#list').innerHTML,/Delivery failed, manual required/);
+ p.conversations[0].activity={label:'Automatic reply sent',description:'Yelp confirmed delivery of the automatic reply.',needsReview:false,at:'2026-12-03T17:41:00.000Z'};
+ p.conversations[0].messages.push({role:'user',content:'One more question',eventId:'A2',at:'2026-12-03T17:40:00Z'},{role:'assistant',content:'Still $250.',eventId:'reply:A2',sentAt:'2026-12-03T17:41:00Z'});
+ vm.runInContext('render();detail(true)',p.ctx);
+ assert.match(p.get('#detail').innerHTML,/Automatic reply sent/);
+ assert.doesNotMatch(p.get('#detail').innerHTML,/Manually fixed/);
+ assert.match(p.get('#detail').innerHTML,/Still \$250/);
+});
 test('composer shows the standard draft intent buttons',async()=>{
  const p=await inbox();
  assert.match(p.get('#detail').innerHTML,/Normal reply/);
