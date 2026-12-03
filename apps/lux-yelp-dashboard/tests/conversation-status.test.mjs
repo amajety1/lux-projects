@@ -68,4 +68,14 @@ test('an in-progress send is not treated as a failure until it stalls',()=>{
  const sending=conversationStatus({messages:[customer('2026-12-03T17:00:00Z')],jobs:[{phase:'sending',created:'2026-12-03T17:00:10Z'}],now});
  assert.equal(sending.label,'Delivery unconfirmed');
  assert.equal(sending.needsReview,true);
+ const scheduling={status:'open',eventId:'cust-2026-12-03T17:58:00Z',acknowledgment:'sent'};
+ const booked=conversationStatus({messages:[customer('2026-12-03T17:58:00Z'),auto('2026-12-03T17:59:00Z')],jobs:[{phase:'sent',eventId:'cust-2026-12-03T17:58:00Z',created:'2026-12-03T17:58:10Z',sentAt:'2026-12-03T17:59:00Z'}],scheduling,now});
+ assert.equal(booked.label,'Needs to schedule');
+ assert.match(booked.description,/confirm availability/);
+ assert.equal(booked.needsReview,true);
+ const broke=conversationStatus({messages:[customer('2026-12-03T17:58:00Z')],jobs:[failedJob('2026-12-03T17:58:10Z','Yelp did not accept the reply')],scheduling:{...scheduling,acknowledgment:'failed'},now});
+ assert.equal(broke.label,'Delivery failed, manual reply required');
+ assert.equal(broke.schedulingOpen,true);
+ assert.match(broke.schedulingNote,/confirm availability/);
+ assert.notEqual(broke.label,'Needs to schedule');
 });

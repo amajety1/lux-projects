@@ -11,6 +11,7 @@ import pricing from './yelp-agent/pricing.json';
 import {ingestAgentAlert} from './agent-alerts';
 import {mergeIncoming} from './yelp-agent/snapshot.mjs';
 import {isPassiveInboxNotice} from './yelp-agent/attention-gate.mjs';
+import {isNewerThan} from './yelp-agent/turn-order.mjs';
 import {resetOwnedTest} from './yelp-agent/owned-test-reset.mjs';
 import {authorizeWithRetry} from './yelp-agent/authorize-retry.mjs';
 import {saveCustomerIdentity} from './customer-identity';
@@ -31,7 +32,9 @@ export async function agentRuntime(req:Request){
  const set=async(key:string,v:any)=>{await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(key,JSON.stringify(v)).run();};
  const store={get,set,
   async acceptIncoming(e:any){if(e.customerName)await saveCustomerIdentity(e);await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+e.leadId+':'+e.eventId,JSON.stringify(e)).run();},
-  async unhandledIncoming(lead:string,event:string,processed:string[]){const rows=await db.prepare("SELECT value FROM cache WHERE key LIKE ?").bind('agent-incoming:'+lead+':%').all<{value:string}>();return rows.results.map(r=>JSON.parse(r.value)).filter(e=>e.leadId===lead&&e.eventId!==event&&!processed.includes(e.eventId));},
+  async listIncoming(lead:string){const rows=await db.prepare("SELECT value FROM cache WHERE key LIKE ?").bind('agent-incoming:'+lead+':%').all<{value:string}>();return rows.results.map(r=>JSON.parse(r.value)).filter(e=>e.leadId===lead);},
+  async unhandledIncoming(lead:string,event:string,processed:string[]){const events=await store.listIncoming(lead);const current=events.find(e=>e.eventId===event)||{eventId:event};return events.filter(e=>e.eventId!==event&&!processed.includes(e.eventId)&&isNewerThan(e,current));},
+  async insertAttention(lead:string,item:any){await db.prepare('INSERT INTO attention_queue(id,value,revision) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING').bind('yelp:'+lead,JSON.stringify(item),String(item.revision||1)).run();},
   async acquire(key:string,owner:string){const r=await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind(key,JSON.stringify({owner,created:new Date().toISOString()})).run();return r.meta.changes===1;},
   async release(key:string,owner:string){await db.prepare("DELETE FROM cache WHERE key=? AND json_extract(value,'$.owner')=?").bind(key,owner).run();},
   async transition(key:string,from:string,to:string){const r=await db.prepare("UPDATE cache SET value=json_set(value,'$.phase',?) WHERE key=? AND json_extract(value,'$.phase')=?").bind(to,key,from).run();return r.meta.changes===1;},

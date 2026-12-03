@@ -29,6 +29,10 @@ export function updateAttention(previous,input,account,now){
   next.botPaused=true;if(!next.reason)next.reason='Bot paused from the inbox.';
  }else if(input.action==='resume-bot'){
   next.botPaused=false;
+ }else if(input.action==='resolve-scheduling'){
+  if(next.scheduling?.status!=='open')throw Error('There is no open scheduling request.');
+  next.scheduling={...next.scheduling,status:'resolved',resolvedAt:now};
+  if(next.reason==='The customer requested scheduling. Someone must confirm availability. No appointment was booked.')next.reason='';
  }else throw Error('Unknown queue action.');
  next.updated=now;next.revision++;
  next.history.push({at:now,action:input.action,account,...(input.action==='claim'?{owner:next.owner}:{}),...(input.action==='resolve'?{note:next.resolution}:{})});

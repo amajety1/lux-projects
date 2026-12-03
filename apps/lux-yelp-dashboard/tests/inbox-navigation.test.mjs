@@ -50,7 +50,7 @@ async function inbox(extraConversations){
  let confirmResult=true;const writes=[];const store=new Map();
  const location={pathname:'/',search:''};
  Object.defineProperty(location,'href',{configurable:true,get(){return this._href||'https://lux.test/'},set(v){this._href=String(v);this.pathname=String(v).replace(/^https?:\/\/[^/]+/,'')||'/'}});
- const ctx=vm.createContext({document,location,history:{replaceState(){}},window:{addEventListener(){}},sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},URL,URLSearchParams,Date,Map,Set,console,crypto:{randomUUID:()=> 'test'},confirm:()=>confirmResult,setTimeout(){},setInterval:f=>intervals.push(f),fetch:async(path,opts)=>{if(opts?.method)writes.push(path);const body=opts?.body?JSON.parse(opts.body):{};let d=path.startsWith('/api/inbox')?{conversations,feedback:{},updated:'2026-12-01T12:03:00Z'}:path==='/api/attention'?(body.action==='pause-bot'||body.action==='resume-bot'?{item:{id:body.id,revision:(body.revision||0)+1,botPaused:body.action==='pause-bot',history:[{action:body.action}]}}:{items:[]}):{jobs:[],connected:true,inboundConnected:true};return {ok:true,status:200,json:async()=>d}}});
+ const ctx=vm.createContext({document,location,history:{replaceState(){}},window:{addEventListener(){}},sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},URL,URLSearchParams,Date,Map,Set,console,crypto:{randomUUID:()=> 'test'},confirm:()=>confirmResult,setTimeout(){},setInterval:f=>intervals.push(f),fetch:async(path,opts)=>{if(opts?.method)writes.push(path);const body=opts?.body?JSON.parse(opts.body):{};let d=path.startsWith('/api/inbox')?{conversations,feedback:{},updated:'2026-12-01T12:03:00Z'}:path==='/api/attention'?(body.action==='pause-bot'||body.action==='resume-bot'?{item:{id:body.id,revision:(body.revision||0)+1,botPaused:body.action==='pause-bot',history:[{action:body.action}]}}:body.action==='resolve-scheduling'?{item:{id:body.id,revision:(body.revision||0)+1,scheduling:{status:'resolved',eventId:'sched'},history:[{action:'resolve-scheduling'}]}}:{items:[]}):{jobs:[],connected:true,inboundConnected:true};return {ok:true,status:200,json:async()=>d}}});
  vm.runInContext(script,ctx);await new Promise(resolve=>setImmediate(resolve));
  return {ctx,get,conversations,classes:document.body.classList,writes,store,location,click:id=>get('#list').buttons.find(b=>b.dataset.id===id).onclick(),poll:()=>vm.runInContext('load()',ctx),confirm:v=>confirmResult=v,selected:()=>vm.runInContext('selected',ctx)};
 }
@@ -108,6 +108,25 @@ test('the chat label follows the latest send instead of a stuck review flag',asy
  assert.match(p.get('#detail').innerHTML,/Automatic reply sent/);
  assert.doesNotMatch(p.get('#detail').innerHTML,/Manually fixed/);
  assert.match(p.get('#detail').innerHTML,/Still \$250/);
+});
+test('a scheduling task stays visible and a failed acknowledgment stays a delivery failure',async()=>{
+ const note='The customer requested scheduling. Someone must confirm availability. No appointment was booked.';
+ const sent={label:'Needs to schedule',description:note,needsReview:true,schedulingOpen:true,schedulingNote:note,at:'2026-12-03T19:01:00.000Z'};
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-03T19:01:00Z',activity:sent,messages:[{role:'user',content:'Can I come in tomorrow?',eventId:'sched',at:'2026-12-03T19:00:00Z'},{role:'assistant',content:'Let me check that for you.',eventId:'reply:sched',sentAt:'2026-12-03T19:01:00Z'}]}]);
+ vm.runInContext("items=[{id:'yelp:A',revision:1,scheduling:{status:'open',eventId:'sched',acknowledgment:'sent'},reason:'"+note+"'}];render();detail(true)",p.ctx);
+ assert.match(p.get('#detail').innerHTML,/Needs to schedule/);
+ assert.match(p.get('#detail').innerHTML,/confirm availability/);
+ assert.match(p.get('#list').innerHTML,/Needs to schedule/);
+ assert.match(p.get('#detail').innerHTML,/Scheduling handled/);
+ await p.get('#resolveScheduling').onclick();
+ assert.doesNotMatch(p.get('#detail').innerHTML,/Scheduling handled/);
+ const failed={label:'Delivery failed, manual reply required',description:'The automatic reply did not reach Yelp.',needsReview:true,schedulingOpen:true,schedulingNote:note,at:'2026-12-03T19:02:00.000Z'};
+ const q=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-03T19:02:00Z',activity:failed,messages:[{role:'user',content:'Can I come in tomorrow?',eventId:'sched',at:'2026-12-03T19:00:00Z'}]}]);
+ vm.runInContext("items=[{id:'yelp:A',revision:1,scheduling:{status:'open',eventId:'sched',acknowledgment:'failed'}}];render();detail(true)",q.ctx);
+ assert.match(q.get('#detail').innerHTML,/Delivery failed, manual reply required/);
+ assert.match(q.get('#detail').innerHTML,/confirm availability/);
+ assert.match(q.get('#list').innerHTML,/Delivery failed, manual reply required/);
+ assert.doesNotMatch(q.get('#list').innerHTML,/Needs to schedule/);
 });
 test('pause and resume are explicit inbox actions',async()=>{
  const p=await inbox();
