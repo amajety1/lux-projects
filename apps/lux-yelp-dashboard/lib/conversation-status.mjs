@@ -8,6 +8,8 @@ function result(label,description,needsReview,at){return {label,description,need
 // message, automatic send, or manual send replaces whatever came before it.
 export function conversationStatus({messages=[],jobs=[],manual=[],now=Date.now()}={}){
  const events=[];
+ const customerAt=new Map();
+ for(const m of messages||[])if(m.role==='user'&&m.eventId){const t=time(m.at||m.sentAt||m.receivedAt);if(t)customerAt.set(String(m.eventId),Math.max(customerAt.get(String(m.eventId))||0,t));}
  let cursor=0;
  for(const [index,m] of (messages||[]).entries()){
   const stamped=time(m.at||m.sentAt||m.receivedAt);
@@ -18,15 +20,19 @@ export function conversationStatus({messages=[],jobs=[],manual=[],now=Date.now()
  }
  for(const job of jobs||[]){
   const created=time(job.created),sent=time(job.sentAt),delayed=created&&now-created>FIVE_MIN,failure=job.failure;
-  if(job.phase==='sent')events.push({kind:'automatic',t:sent||created,n:1000});
-  else if(job.phase==='sending')events.push({kind:delayed?'unconfirmed':'sending',t:created,n:1000});
+  // The customer message is often saved just after the job starts. Keep the job
+  // tied to that message so "still writing" is not hidden behind it.
+  const covered=job.eventId?customerAt.get(String(job.eventId))||0:0;
+  const at=base=>Math.max(base||0,covered);
+  if(job.phase==='sent')events.push({kind:'automatic',t:at(sent||created),n:1000});
+  else if(job.phase==='sending')events.push({kind:delayed?'unconfirmed':'sending',t:at(created),n:1000});
   else if(job.phase==='ready'||job.phase==='preparing'){
-   if(failure&&!failure.retrying)events.push({kind:'failed',t:time(failure.at)||created,n:1000,detail:failure.detail||''});
-   else if(delayed)events.push({kind:'failed',t:created,n:1000,detail:job.phase==='ready'?'A reply was prepared, but Yelp delivery was not confirmed.':'Reply generation took longer than five minutes.'});
-   else events.push({kind:'preparing',t:created,n:1000,phase:job.phase});
+   if(failure&&!failure.retrying)events.push({kind:'failed',t:at(time(failure.at)||created),n:1000,detail:failure.detail||''});
+   else if(delayed)events.push({kind:'failed',t:at(created),n:1000,detail:job.phase==='ready'?'A reply was prepared, but Yelp delivery was not confirmed.':'Reply generation took longer than five minutes.'});
+   else events.push({kind:'preparing',t:at(created),n:1000,phase:job.phase});
   }
-  else if(job.phase==='failed')events.push({kind:'failed',t:time(job.updated)||created,n:1000,detail:job.error||''});
-  else if(job.phase)events.push({kind:'held',t:created,n:1000});
+  else if(job.phase==='failed')events.push({kind:'failed',t:at(time(job.updated)||created),n:1000,detail:job.error||''});
+  else if(job.phase)events.push({kind:'held',t:at(created),n:1000});
  }
  for(const job of manual||[]){
   const t=time(job.sentAt||job.updated||job.created);
@@ -50,7 +56,7 @@ export function conversationStatus({messages=[],jobs=[],manual=[],now=Date.now()
  }
  if(last.kind==='manual-pending')return result('Sending manual reply','A manual reply is waiting for Yelp to confirm delivery.',false,last.t);
  if(last.kind==='sending')return result('Sending automatic reply','The send was authorized. Waiting for Yelp confirmation.',false,last.t);
- if(last.kind==='preparing')return result(last.phase==='ready'?'Waiting to send':'Preparing automatic reply','The bot is processing this inquiry. No human approval has been requested.',false,last.t);
+ if(last.kind==='preparing')return result(last.phase==='ready'?'Waiting to send':'Generating reply',last.phase==='ready'?'The reply is written and waiting for Yelp to accept it.':'The agent is writing a reply to the latest message. Nothing has been sent yet.',false,last.t);
  if(last.kind==='unconfirmed')return result('Delivery unconfirmed',last.manual?'A manual reply may have been sent. Check Yelp before sending again.':'The send was authorized, but Yelp has not confirmed delivery. Check before sending again.',true,last.t);
  if(last.kind==='held')return result('Automatic reply held','Automatic sending is held. See the conversation’s review note.',false,last.t);
  const why=last.detail?String(last.detail):'';

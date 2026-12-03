@@ -47,6 +47,17 @@ test('a manual reply that did not repair a failure is labeled on its own',()=>{
  assert.equal(sent.needsReview,false);
 });
 
+test('a customer message stays in generating while its automatic reply is still being written',()=>{
+ const writing=conversationStatus({messages:[customer('2026-12-03T17:58:05Z',{eventId:'evt-1'})],jobs:[{phase:'preparing',created:'2026-12-03T17:58:00Z',eventId:'evt-1'}],now});
+ assert.equal(writing.label,'Generating reply');
+ assert.match(writing.description,/writing a reply/);
+ assert.equal(writing.needsReview,false);
+ const newer=conversationStatus({messages:[customer('2026-12-03T17:58:05Z',{eventId:'evt-1'}),customer('2026-12-03T17:59:00Z',{eventId:'evt-2'})],jobs:[{phase:'preparing',created:'2026-12-03T17:58:00Z',eventId:'evt-1'}],now});
+ assert.equal(newer.label,'Needs review');
+ const unanswered=conversationStatus({messages:[customer('2026-12-03T17:40:00Z',{eventId:'evt-9'})],now});
+ assert.equal(unanswered.label,'Needs review');
+});
+
 test('an in-progress send is not treated as a failure until it stalls',()=>{
  const fresh=conversationStatus({messages:[customer('2026-12-03T17:58:00Z')],jobs:[{phase:'ready',created:'2026-12-03T17:58:10Z'}],now});
  assert.equal(fresh.label,'Waiting to send');
