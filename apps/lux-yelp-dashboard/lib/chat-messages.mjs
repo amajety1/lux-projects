@@ -18,7 +18,7 @@ export function cleanMessage(m){
  return r;
 }
 const ids=m=>[m.eventId,...m.eventIds||[]].filter(Boolean);
-const local=m=>ids(m).some(id=>/^(manual:|reply:)/.test(id));
+const local=m=>ids(m).some(id=>/^(manual:|reply:|follow-up:)/.test(id));
 const signature=m=>m.role+'|'+deliveryText(m.content)+'|'+(m.content?'':m.attachments.map(a=>a.url).join('|'));
 // Reconcile independent snapshots by identity, not by replacing the whole chat.
 // Anonymous legacy entries are matched once per source sequence. Distinct Yelp

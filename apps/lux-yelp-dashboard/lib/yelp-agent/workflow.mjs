@@ -3,6 +3,7 @@ import {draftReply,VERSION,fingerprint} from './agent.mjs';
 import {LOCATION,OWNER} from './ghl-client.mjs';
 import {isExplicitPause,releaseAccidentalHold} from './attention-gate.mjs';
 import {blocksAuthorization,foldOlderEvents,isNewerThan} from './turn-order.mjs';
+import {obligationFor} from '../yelp-follow-up.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -151,7 +152,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     j.phase=approved&&candidate.reply.trim()?'ready':'handoff';
    }else j.phase='ready';
    if(j.phase==='ready'){
-    j.reply=candidate.reply;j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
+    j.reply=candidate.reply;j.obligation=obligationFor({nextActor:candidate.nextActor,handoff:!!candidate.handoff,text:candidate.reply}).obligation;j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
    }else{s.processedEventIds.push(e.eventId);delete s.pending;}
    await save(c,s);
    // A manual reply may have cancelled this draft while it was being written.

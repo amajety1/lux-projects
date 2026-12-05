@@ -5,6 +5,7 @@ import {BUSINESS,DUMMY,hash} from './yelp-reply-policy.mjs';
 import {newAttention} from './attention-policy.mjs';
 import {isAuthorizedReplyEcho} from './yelp-agent/attention-gate.mjs';
 import {saveCustomerIdentity} from './customer-identity';
+import {cancelLeadFollowUps, reconcileFollowUpEcho, scheduleYelpHuman} from './follow-up-runtime';
 const json=(v:unknown,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
 export async function yelpInbound(req:Request){
  if(req.method!=='POST'||!req.headers.get('content-type')?.startsWith('application/json'))return json({error:'JSON POST required'},405);
@@ -27,6 +28,7 @@ export async function yelpInbound(req:Request){
   c=c||{id:'yelp:'+v.leadId,leadId:v.leadId,source:v.leadId===DUMMY?'test':'live',contactId:'',name:typeof v.customerName==='string'?v.customerName.slice(0,150):'Yelp customer',messages:[],updated:now,events:0,pending:false,status:'Human follow-up'};
   const known=c.messages.some((m:any)=>m.eventId===v.eventId);
   const echo=v.role==='assistant'&&c.messages.some((m:any)=>m.content===v.text&&m.eventId?.startsWith('manual:')&&Math.abs(Date.parse(m.sentAt)-Date.parse(v.at||now))<600000);
+  let deliveryJobs:any[]=[];
   const statements=[...messageWrites(v.leadId,[message]),db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind(cacheKey,JSON.stringify(c))];
   if(!echo&&!known)statements.push(db.prepare("UPDATE cache SET value=json_set(value,'$.messages',json_insert(json_extract(value,'$.messages'),'$[#]',json(?)),'$.updated',?,'$.status',?) WHERE key=? AND NOT EXISTS(SELECT 1 FROM json_each(json_extract(cache.value,'$.messages')) m WHERE json_extract(m.value,'$.eventId')=? OR (?='assistant' AND json_extract(m.value,'$.content')=? AND json_extract(m.value,'$.eventId') LIKE 'manual:%' AND abs(julianday(json_extract(m.value,'$.sentAt'))-julianday(?))<10.0/1440))").bind(JSON.stringify(message),now,v.role==='user'?'Human follow-up':c.status,cacheKey,v.eventId,v.role,v.text,v.at||now));
   if(v.role==='user'&&!known){
@@ -36,8 +38,8 @@ export async function yelpInbound(req:Request){
    statements.push(db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+v.leadId+':'+v.eventId,JSON.stringify({businessId:BUSINESS,leadId:v.leadId,eventId:v.eventId,text:typeof v.text==='string'&&v.text?v.text:'[Customer sent a photo]',attachments:attachmentsOf(v),at:v.at,receivedAt:now})));
   }
   if(v.role==='assistant'&&!known){
-   const rows=await db.prepare("SELECT key,value FROM cache WHERE (key LIKE 'agent-job:%' OR key LIKE 'manual-reply:%') AND json_extract(value,'$.leadId')=?").bind(v.leadId).all<{key:string,value:string}>();
-   const jobs=rows.results.map(r=>({key:r.key,...JSON.parse(r.value)}));
+   const rows=await db.prepare("SELECT key,value FROM cache WHERE (key LIKE 'agent-job:%' OR key LIKE 'manual-reply:%' OR key LIKE 'follow-up:%') AND json_extract(value,'$.leadId')=?").bind(v.leadId).all<{key:string,value:string}>();
+   const jobs=deliveryJobs=rows.results.map(r=>({key:r.key,...JSON.parse(r.value)}));
    if(!isAuthorizedReplyEcho(v.text,jobs,v.at||now)){
     for(const job of jobs)if(job.key.startsWith('agent-job:')&&(job.phase==='ready'||job.phase==='preparing'))statements.push(db.prepare("UPDATE cache SET value=json_set(value,'$.phase','cancelled','$.supersededBy','yelp-human','$.updated',?) WHERE key=? AND json_extract(value,'$.phase')=?").bind(now,job.key,job.phase));
     const item=newAttention(c,{reason:'A person replied directly in Yelp. This turn is answered. The next customer message still gets an automatic reply.'},'yelp-human',now);
@@ -47,6 +49,13 @@ export async function yelpInbound(req:Request){
   // A duplicate marker inserted in the same transaction makes concurrent
   // deliveries roll back rather than append the same event twice.
   statements.push(db.prepare('INSERT INTO cache(key,value) VALUES(?,?)').bind(key,JSON.stringify({at:now,leadId:v.leadId,eventId:v.eventId})),db.prepare("INSERT INTO cache(key,value) VALUES('yelp-inbound:last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify({at:now,eventAt:v.at||null,role:v.role})));
-  await db.batch(statements);return json({recorded:true,customerMessagesSent:0});
+  await db.batch(statements);
+  if(v.role==='user'&&!known){try{await cancelLeadFollowUps(db,v.leadId,now,/^Automatic message:\s*[\s\S]*is no longer pursuing this job\.?\s*$/.test(String(v.text||''))?'closed':'customer-replied');}catch(error){console.error('follow-up cancel', error instanceof Error?error.message:'failed');}}
+  if(v.role==='assistant'&&!known){
+   const echoed=isAuthorizedReplyEcho(typeof v.text==='string'?v.text:'', deliveryJobs, v.at||now);
+   if(echoed){try{await reconcileFollowUpEcho(db,v.leadId,typeof v.text==='string'?v.text:'',v.at||now);}catch(error){console.error('follow-up reconcile', error instanceof Error?error.message:'failed');}}
+   else {try{await scheduleYelpHuman(db,{leadId:v.leadId,eventId:v.eventId,at:v.at,text:typeof v.text==='string'?v.text:'',receivedAt:now,contactId:c.contactId||''});}catch(error){console.error('follow-up schedule', error instanceof Error?error.message:'failed');}}
+  }
+  return json({recorded:true,customerMessagesSent:0});
  }catch{return json({error:'Event not recorded; retry the same event ID.'},409)}
 }

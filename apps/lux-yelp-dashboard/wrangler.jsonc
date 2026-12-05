@@ -12,9 +12,13 @@
     "database_id": "11a90bac-376c-46a6-8fe8-7135993d557e",
     "migrations_dir": "drizzle"
   }],
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
   "vars": {
     "YELP_AGENT_MODE": "production",
     "YELP_REPLY_MODE": "live",
-    "YELP_INBOUND_CONNECTED": "true"
+    "YELP_INBOUND_CONNECTED": "true",
+    "APP_ORIGIN": "https://lux-yelp-dashboard.aniketmaj21.workers.dev"
   }
 }

@@ -3,6 +3,8 @@ import {env} from 'cloudflare:workers';
 import {BUSINESS,DUMMY,hash,validateReply,publicJob,validReceipt} from './yelp-reply-policy.mjs';
 import {newAttention} from './attention-policy.mjs';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
+import {followUpRelay, scheduleManualDelivery} from './follow-up-runtime';
+import {obligationFor} from './yelp-follow-up.mjs';
 const json=(v:unknown,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
 const config=()=>env as unknown as {YELP_REPLY_HOOK?:string;YELP_REPLY_MODE?:string;YELP_INBOUND_CONNECTED?:string;YELP_AGENT_SECRET?:string;GHL_TOKEN?:string};
 async function get(key:string){const r=await env.DB!.prepare('SELECT value FROM cache WHERE key=?').bind(key).first<{value:string}>();return r?JSON.parse(r.value):null;}
@@ -35,7 +37,8 @@ export async function yelpReplies(req:Request,user:{userId:string},conversations
   const current=c?await thread(c.leadId,c):null,text=validateReply(current,input,settings.YELP_REPLY_MODE||'test');
   const id='manual-reply:'+input.requestId,old=await get(id);if(old){if(old.conversationId!==c.id||old.text!==text)return json({error:'Send request conflicts with an earlier reply.'},409);return json({job:publicJob(old)})}
   const now=new Date().toISOString(),claimToken=crypto.randomUUID()+crypto.randomUUID();
-  const job:any={id,conversationId:c.id,leadId:c.leadId,contactId:c.contactId||'',text,replyHash:hash(text),status:'queued',created:now,updated:now,author:user.userId,expectedUpdated:current.updated,claimHash:hash(claimToken)};
+  const decided=obligationFor({nextActor:input.nextActor==='lux'?'lux':input.nextActor==='customer'?'customer':'',text});
+  const job:any={id,conversationId:c.id,leadId:c.leadId,contactId:c.contactId||'',text,replyHash:hash(text),status:'queued',created:now,updated:now,author:user.userId,expectedUpdated:current.updated,claimHash:hash(claimToken),obligation:decided.obligation,obligationReason:decided.reason};
   if(!await acquireForHuman(c.leadId,id,now))return json({error:'Another reply is pending for this conversation. Check its delivery before sending again.'},409);
   // The queue note records who replied. It does not pause the next customer message.
   const q={...newAttention(c,{reason:'A person is replying from the inbox.'},user.userId,now),history:[{at:now,action:'manual-reply',account:user.userId}]};
@@ -51,6 +54,7 @@ export async function yelpRelay(req:Request){
  if(req.method!=='POST'||!req.headers.get('content-type')?.startsWith('application/json'))return json({error:'JSON POST required'},405);
  try{
   const raw=await req.text();if(raw.length>12000)return json({error:'Too large'},413);const input=JSON.parse(raw);
+  if(typeof input.jobId==='string'&&input.jobId.startsWith('follow-up:'))return followUpRelay(env.DB!, new Request(req.url,{method:'POST',headers:req.headers,body:raw}));
   if(typeof input.jobId!=='string'||!input.jobId.startsWith('manual-reply:'))return json({error:'Unknown job'},400);
   const j=await get(input.jobId);if(!j)return json({error:'Unknown job'},404);
   const token=req.headers.get('authorization')?.replace(/^Bearer /,'')||'';
@@ -73,6 +77,7 @@ export async function yelpRelay(req:Request){
    await env.DB!.batch([...messageWrites(j.leadId,[message]),env.DB!.prepare('UPDATE cache SET value=? WHERE key=?').bind(JSON.stringify(j),j.id),env.DB!.prepare("UPDATE cache SET value=json_set(value,'$.messages',CASE WHEN EXISTS(SELECT 1 FROM json_each(json_extract(cache.value,'$.messages')) m WHERE json_extract(m.value,'$.role')='assistant' AND json_extract(m.value,'$.content')=? AND json_extract(m.value,'$.receivedAt')>=?) THEN json_extract(value,'$.messages') ELSE json_insert(json_extract(value,'$.messages'),'$[#]',json(?)) END,'$.updated',?,'$.status','Human follow-up','$.pending',json('false')) WHERE key=?").bind(j.text,j.created,JSON.stringify(message),now,'yelp-thread:'+j.leadId),env.DB!.prepare("UPDATE attention_queue SET value=json_set(value,'$.draft',CASE WHEN json_extract(value,'$.draft')=? THEN '' ELSE json_extract(value,'$.draft') END,'$.updated',?,'$.revision',CAST(revision AS INTEGER)+1,'$.customerMessagesSent',COALESCE(json_extract(value,'$.customerMessagesSent'),0)+1),revision=CAST(revision AS INTEGER)+1 WHERE id=?").bind(j.text,now,j.conversationId),env.DB!.prepare('INSERT INTO cache(key,value) VALUES(?,?)').bind('manual-receipt:'+j.id,JSON.stringify({at:now}))]);
    await release(j);
    if(j.contactId&&config().GHL_TOKEN){try{await ghlClient(config().GHL_TOKEN)('/contacts/'+encodeURIComponent(j.contactId)+'/notes','POST',{body:'Lux Yelp human reply — delivery confirmed '+now+'\n'+j.text+'\nReference: '+j.id})}catch{j.crmNotePending=true;await set(j.id,j)}}
+   try{await scheduleManualDelivery(env.DB!, j);}catch(error){console.error('follow-up schedule', error instanceof Error?error.message:'failed');}
    return json({recorded:true});
   }
   return json({error:'Unknown operation'},400);

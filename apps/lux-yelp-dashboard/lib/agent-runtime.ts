@@ -15,6 +15,7 @@ import {isNewerThan} from './yelp-agent/turn-order.mjs';
 import {resetOwnedTest} from './yelp-agent/owned-test-reset.mjs';
 import {authorizeWithRetry} from './yelp-agent/authorize-retry.mjs';
 import {saveCustomerIdentity} from './customer-identity';
+import {scheduleAgentDelivery} from './follow-up-runtime';
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
 async function digest(s:string){return new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));}
 export async function agentRuntime(req:Request){
@@ -73,7 +74,7 @@ export async function agentRuntime(req:Request){
   if(input.op==='authorize'&&typeof input.jobKey==='string')return json(await authorizeWithRetry({workflow,store,key:input.jobKey,onFailure:async(failure:any={})=>{
    const job=await get(input.jobKey);if(job)await set('agent-failure:'+input.jobKey,{...failure,leadId:job.leadId,jobKey:input.jobKey,operation:'authorize'});
   }}));
-  if(input.op==='finish')return json(await workflow.finish(input.receipt));
+  if(input.op==='finish'){const result=await workflow.finish(input.receipt);if(result?.recorded&&!result.duplicate){try{await scheduleAgentDelivery(db, input.receipt);}catch(error){console.error('follow-up schedule', error instanceof Error?error.message:'failed');}}return json(result);}
   if(input.op==='status')return json({businessId:BUSINESS,mode:settings.YELP_AGENT_MODE||'test',fingerprint:fingerprint(pricing),model:answerModel,answer:'pricing-notes'});
   return json({error:'Unknown operation'},400);
  }catch(error){

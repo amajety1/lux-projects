@@ -32,7 +32,11 @@ export function releaseAccidentalHold(item,now){
 // display/echo reconciliation only; send authorization still hashes exact text.
 export function deliveryText(text){return String(text||'').replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/[\u2013\u2014]|--/g,'-').replace(/\s+/g,' ').trim();}
 export function isAuthorizedReplyEcho(text,jobs,at){
- return jobs.some(j=>['sending','sent'].includes(j.phase||j.status)&&
-  deliveryText(j.reply||j.text)===deliveryText(text)&&
-  Math.abs(Date.parse(at)-Date.parse(j.sentAt||j.updated||j.created))<10*60*1000);
+ return jobs.some(j=>{
+  const id=String(j.key||j.id||'');
+  const states=id.startsWith('follow-up:')?['queued','sending','sent','uncertain']:['sending','sent'];
+  return states.includes(j.phase||j.status)&&
+   deliveryText(j.reply||j.text)===deliveryText(text)&&
+   Math.abs(Date.parse(at)-Date.parse(j.sentAt||j.updated||j.created))<10*60*1000;
+ });
 }

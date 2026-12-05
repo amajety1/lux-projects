@@ -19,6 +19,7 @@ export async function draftWithNotes({ messages, notes, complete, fingerprint, m
   reply: result.reply,
   handoff: false,
   handoffReason: '',
+  nextActor: result.nextActor === 'lux' || result.nextActor === 'customer' ? result.nextActor : '',
   understood: {},
   evidence: result.citations.map(item => ({ quote: item.quote, application: item.file, verified: item.verified })),
  };

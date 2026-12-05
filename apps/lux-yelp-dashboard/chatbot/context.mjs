@@ -34,7 +34,9 @@ ${turn} A discount note applies only to the line it is written on. Give the list
 
 Write the reply in a short natural business voice, usually under 90 words.
 
-Return JSON only: {"reply": string, "citations": [{"file": string, "quote": string}]}
+Set nextActor to "lux" when Lux still owes the next action. That includes a scheduling check, an availability check, and any acknowledgment that we will look something up or get back to the customer. Set nextActor to "customer" when the customer owes the next response, including after a price or a question.
+
+Return JSON only: {"reply": string, "nextActor": "customer" or "lux", "citations": [{"file": string, "quote": string}]}
 Each quote must be one verbatim passage from the named file that supports a price or claim in the reply. Use the file name exactly as given.
 
 ${body}`;

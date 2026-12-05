@@ -1,6 +1,7 @@
 import handler from "vinext/server/fetch-handler";
 import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
+import { runScheduledFollowUps } from "../lib/follow-up-runtime";
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
@@ -24,6 +25,9 @@ const worker = {
       };
     }
     return runWithConnectorBinding(binding, () => handler.fetch(request, env, ctx));
+  },
+  scheduled(_event: unknown, env: Cloudflare.Env, ctx: ExecutionContext) {
+    ctx.waitUntil(runScheduledFollowUps(env).catch((error: unknown) => console.error("follow-up", error instanceof Error ? error.message : "failed")));
   },
 };
 

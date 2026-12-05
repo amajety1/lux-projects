@@ -50,7 +50,7 @@ async function inbox(extraConversations){
  let confirmResult=true;const writes=[];const store=new Map();
  const location={pathname:'/',search:''};
  Object.defineProperty(location,'href',{configurable:true,get(){return this._href||'https://lux.test/'},set(v){this._href=String(v);this.pathname=String(v).replace(/^https?:\/\/[^/]+/,'')||'/'}});
- const ctx=vm.createContext({document,location,history:{replaceState(){}},window:{addEventListener(){}},sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},URL,URLSearchParams,Date,Map,Set,console,crypto:{randomUUID:()=> 'test'},confirm:()=>confirmResult,setTimeout(){},setInterval:f=>intervals.push(f),fetch:async(path,opts)=>{if(opts?.method)writes.push(path);const body=opts?.body?JSON.parse(opts.body):{};let d=path.startsWith('/api/inbox')?{conversations,feedback:{},updated:'2026-12-01T12:03:00Z'}:path==='/api/attention'?(body.action==='pause-bot'||body.action==='resume-bot'?{item:{id:body.id,revision:(body.revision||0)+1,botPaused:body.action==='pause-bot',history:[{action:body.action}]}}:body.action==='resolve-scheduling'?{item:{id:body.id,revision:(body.revision||0)+1,scheduling:{status:'resolved',eventId:'sched'},history:[{action:'resolve-scheduling'}]}}:{items:[]}):{jobs:[],connected:true,inboundConnected:true};return {ok:true,status:200,json:async()=>d}}});
+ const ctx=vm.createContext({document,location,history:{replaceState(){}},window:{addEventListener(){}},sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},URL,URLSearchParams,Date,Map,Set,console,crypto:{randomUUID:()=> 'test'},confirm:()=>confirmResult,setTimeout(){},setInterval:f=>intervals.push(f),fetch:async(path,opts)=>{if(opts?.method)writes.push(path);const body=opts?.body?JSON.parse(opts.body):{};let d=path.startsWith('/api/inbox')?{conversations,feedback:{},updated:'2026-12-01T12:03:00Z'}:path==='/api/attention'?(body.action==='pause-bot'||body.action==='resume-bot'?{item:{id:body.id,revision:(body.revision||0)+1,botPaused:body.action==='pause-bot',history:[{action:body.action}]}}:body.action==='resolve-scheduling'?{item:{id:body.id,revision:(body.revision||0)+1,scheduling:{status:'resolved',eventId:'sched'},history:[{action:'resolve-scheduling'}]}}:{items:[]}):path==='/api/follow-up'?{followUp:{id:body.id,status:'cancelled',cancelReason:'operator',dueAt:'2026-07-16T14:00:00.000Z',updated:'2026-12-04T16:00:00.000Z',error:'',sentAt:null}}:{jobs:[],connected:true,inboundConnected:true};return {ok:true,status:200,json:async()=>d}}});
  vm.runInContext(script,ctx);await new Promise(resolve=>setImmediate(resolve));
  return {ctx,get,conversations,classes:document.body.classList,writes,store,location,click:id=>get('#list').buttons.find(b=>b.dataset.id===id).onclick(),poll:()=>vm.runInContext('load()',ctx),confirm:v=>confirmResult=v,selected:()=>vm.runInContext('selected',ctx)};
 }
@@ -120,6 +120,24 @@ test('pause and resume are explicit inbox actions',async()=>{
  assert.match(p.get('#detail').innerHTML,/Pause bot/);
  assert.doesNotMatch(p.get('#list').innerHTML,/Bot paused/);
  assert.deepEqual(p.writes,['/api/attention','/api/attention']);
+});
+test('a scheduled follow-up shows its time and can be cancelled',async()=>{
+ const due='2026-07-16T14:00:00.000Z';
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-04T18:00:00Z',messages:[{role:'user',content:'How much is tint?',eventId:'A',at:'2026-12-04T18:00:00Z'}],followUp:{id:'follow-up:abc',status:'scheduled',dueAt:due,updated:due,error:'',cancelReason:''}}]);
+ assert.match(p.get('#detail').innerHTML,/Follow-up scheduled/);
+ assert.match(p.get('#detail').innerHTML,/Jul 16, 2026, 10:00 AM EDT/);
+ assert.match(p.get('#detail').innerHTML,/Cancel follow-up/);
+ await p.get('#cancelFollowUp').onclick();
+ assert.match(p.get('#detail').innerHTML,/Follow-up cancelled/);
+ assert.match(p.get('#detail').innerHTML,/A person cancelled it/);
+ assert.doesNotMatch(p.get('#detail').innerHTML,/Cancel follow-up/);
+ assert.deepEqual(p.writes,['/api/follow-up']);
+});
+test('a failed follow-up stays visible',async()=>{
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-04T18:00:00Z',messages:[{role:'user',content:'How much is tint?',eventId:'A',at:'2026-12-04T18:00:00Z'}],followUp:{id:'follow-up:abc',status:'failed',dueAt:'2026-07-16T14:00:00.000Z',updated:'2026-07-16T14:05:00.000Z',error:'Delivery was not confirmed. It was not sent again.',cancelReason:''}}]);
+ assert.match(p.get('#detail').innerHTML,/Follow-up failed/);
+ assert.match(p.get('#detail').innerHTML,/was not sent again/);
+ assert.match(p.get('#detail').innerHTML,/send-state failed/);
 });
 test('composer shows the standard draft intent buttons',async()=>{
  const p=await inbox();

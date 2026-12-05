@@ -2,6 +2,7 @@ import {env} from 'cloudflare:workers';
 import {newAttention,updateAttention} from './attention-policy.mjs';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
 import {releaseAccidentalHold} from './yelp-agent/attention-gate.mjs';
+import {cancelLeadFollowUps} from './follow-up-runtime';
 const json=(v:unknown,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
 async function syncPause(conversation:any,paused:boolean){
  const token=(env as unknown as {GHL_TOKEN?:string}).GHL_TOKEN,id=conversation?.contactId;
@@ -40,6 +41,7 @@ export async function attention(req:Request,user:{userId:string},conversations:a
     item.history.push({at:now,action:'pause-bot',account:user.userId});
     await db.prepare('INSERT INTO attention_queue(id,value,revision) VALUES(?,?,1)').bind(item.id,JSON.stringify(item)).run();
     try{await syncPause(conversation,true);}catch{/* the queue flag still pauses the next message */}
+    try{await cancelLeadFollowUps(db, conversation.leadId, now, 'paused');}catch{/* the pause still blocks a later send */}
     return json({item});
    }
   }
@@ -51,7 +53,7 @@ export async function attention(req:Request,user:{userId:string},conversations:a
   if(input.action==='resume-bot'){
    try{await syncPause(conversation,false);}
    catch{await db.prepare('UPDATE attention_queue SET value=?,revision=? WHERE id=? AND CAST(revision AS INTEGER)=?').bind(JSON.stringify(old),String(old.revision),old.id,item.revision).run();return json({error:'Could not update the bot pause on this contact. Try again.'},409);}
-  }else if(input.action==='pause-bot'){try{await syncPause(conversation,true);}catch{/* the queue flag still pauses the next message */}}
+  }else if(input.action==='pause-bot'){try{await syncPause(conversation,true);}catch{/* the queue flag still pauses the next message */}try{await cancelLeadFollowUps(db, conversation.leadId, now, 'paused');}catch{/* the pause still blocks a later send */}}
   return json({item});
  }catch(e){return json({error:e instanceof Error?e.message:'Unable to update queue'},(e as any)?.status||400);}
 }

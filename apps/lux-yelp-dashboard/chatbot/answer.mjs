@@ -18,5 +18,6 @@ export async function answerQuestion({ messages, notes, complete }) {
  const parsed = parseJson(raw);
  const reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
  if (!reply) throw new Error('The model returned an empty reply.');
- return { reply, citations: attachCitations(parsed, notes) };
+ const nextActor = parsed?.nextActor === 'lux' || parsed?.nextActor === 'customer' ? parsed.nextActor : '';
+ return { reply, citations: attachCitations(parsed, notes), nextActor };
 }
