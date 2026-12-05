@@ -4,12 +4,11 @@ process.env.LUX_CLOUDFLARE = "1";
 process.argv = [process.execPath, new URL("../node_modules/vinext/dist/cli.js", import.meta.url).pathname, "build"];
 const finish = process.exit.bind(process);
 process.exit = (code = 0) => {
- if (code) finish(code);
- try {ensureFollowUpCron();} catch (error) {console.error(error); finish(1);}
- finish(0);
+ if (code) return finish(code);
+ try {ensureFollowUpCron();} catch (error) {console.error(error); return finish(1);}
+ return finish(0);
 };
 await import("../node_modules/vinext/dist/cli.js");
-ensureFollowUpCron();
 
 function ensureFollowUpCron() {
  const path = new URL("../dist/server/wrangler.json", import.meta.url);
