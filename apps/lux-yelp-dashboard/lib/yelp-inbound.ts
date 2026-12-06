@@ -5,6 +5,7 @@ import {BUSINESS,DUMMY,hash} from './yelp-reply-policy.mjs';
 import {newAttention} from './attention-policy.mjs';
 import {isAuthorizedReplyEcho} from './yelp-agent/attention-gate.mjs';
 import {saveCustomerIdentity} from './customer-identity';
+import {formatEmail, formatPhone, relayEmail} from './customer-contact.mjs';
 import {cancelLeadFollowUps, reconcileFollowUpEcho, scheduleYelpHuman} from './follow-up-runtime';
 const json=(v:unknown,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
 export async function yelpInbound(req:Request){
@@ -17,9 +18,9 @@ export async function yelpInbound(req:Request){
   // Authenticated history repair adds saved records only; it never triggers replies or changes ownership.
   if(v.kind==='history'){if(!Array.isArray(v.messages)||v.messages.length>500||v.messages.some((m:any)=>!cleanMessage(m)))return json({error:'Invalid history'},400);await saveMessages(v.leadId,v.messages);return json({recorded:true,customerMessagesSent:0});}
   // Identity updates never add messages, trigger the agent, or change review ownership.
-  if(v.kind==='identity')return await saveCustomerIdentity(v)?json({recorded:true,customerMessagesSent:0}):json({error:'Customer name required'},400);
+  if(v.kind==='identity'){const phone=formatPhone(v.customerPhone||v.phone||v.temporaryPhoneNumber||v.temporary_phone_number),email=formatEmail(v.customerEmail||v.email)||relayEmail(v.temporaryEmailAddress||v.temporary_email_address);return await saveCustomerIdentity({...v,phone,email})?json({recorded:true,customerMessagesSent:0}):json({error:'Customer name required'},400);}
   if(v.businessId!==BUSINESS||!valid(v.leadId,100)||!/^[-_A-Za-z0-9]+$/.test(v.leadId)||!valid(v.eventId,200)||!['user','assistant'].includes(v.role)||(!valid(v.text,8000)&&!attachmentsOf(v).length)||(v.at!=null&&(!valid(v.at,40)||!Number.isFinite(Date.parse(v.at)))))return json({error:'Invalid Yelp event'},400);
-  if(v.customerName)await saveCustomerIdentity(v);
+  const phone=formatPhone(v.customerPhone||v.phone||v.phoneNumber||v.temporaryPhoneNumber||v.temporary_phone_number),email=formatEmail(v.customerEmail||v.email)||relayEmail(v.temporaryEmailAddress||v.temporary_email_address);if(v.customerName||phone||email||v.customerProfileUrl)await saveCustomerIdentity({...v,phone,email});
   const db=env.DB!,key='yelp-inbound:'+hash(JSON.stringify([v.leadId,v.eventId]));
   if(await db.prepare('SELECT key FROM cache WHERE key=?').bind(key).first())return json({recorded:true,duplicate:true});
   const cacheKey='yelp-thread:'+v.leadId,row=await db.prepare('SELECT value FROM cache WHERE key=?').bind(cacheKey).first<{value:string}>();

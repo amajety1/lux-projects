@@ -4,6 +4,7 @@ import {LOCATION,OWNER} from './ghl-client.mjs';
 import {isExplicitPause,releaseAccidentalHold} from './attention-gate.mjs';
 import {blocksAuthorization,foldOlderEvents,isNewerThan} from './turn-order.mjs';
 import {obligationFor} from '../yelp-follow-up.mjs';
+import {appointmentDraft, contactPatch, createContactBody, extractVerifiedContact, formatEmail, formatPhone, isPlaceholderContact, planAppointment, relayEmail} from '../customer-contact.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -53,12 +54,49 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   }
   throw last;
  }
- async function getContact(lead,create=false){
-  const d=await api('/contacts/search','POST',{locationId:LOCATION,page:1,pageLimit:2,filters:[{field:'tags',operator:'eq',value:tag(lead)}]});
-  if(d.contacts?.length>1)throw Error('Ambiguous lead contact');let c=d.contacts?.[0];
-  if(!c&&create)c=(await api('/contacts/','POST',{locationId:LOCATION,firstName:'Yelp inquiry',lastName:lead,source:'Yelp',type:'lead',dnd:true,tags:[tag(lead),'lux-yelp-ai',...(lead===DUMMY?['lux-yelp-dummy-test']:[])]})).contact;
+ async function searchContacts(filters){
+  const data=await api('/contacts/search','POST',{locationId:LOCATION,page:1,pageLimit:2,filters});
+  return data.contacts||[];
+ }
+ async function conflictingIdentity(lead,field,value){
+  if(!value)return false;
+  try{return (await searchContacts([{field,operator:'eq',value}])).some(item=>!(item.tags||[]).includes(tag(lead)));}
+  catch{return false;}
+ }
+ async function getContact(lead,profile){
+  const found=await searchContacts([{field:'tags',operator:'eq',value:tag(lead)}]);
+  if(found.length>1)throw Error('Ambiguous lead contact');
+  let c=found[0];
+  if(!c){
+   const conflicts=[];
+   if(await conflictingIdentity(lead,'phone',profile.phone))conflicts.push({field:'phone'});
+   if(await conflictingIdentity(lead,'email',profile.email))conflicts.push({field:'email'});
+   const tags=[tag(lead),'lux-yelp-ai',...(String(lead).length<=80?['lux-yelp-id-'+lead]:[]),...(lead===DUMMY?['lux-yelp-dummy-test']:[])];
+   c=(await api('/contacts/','POST',createContactBody({leadId:lead,locationId:LOCATION,tags,profile:{...profile,conflicts}}))).contact;
+   c.identityConflicts=conflicts;
+  }
   return validateContact(c,lead);
  }
+ async function updateContact(c,lead,profile){
+  const conflicts=[];
+  if(profile.phone&&formatPhone(c.phone)!==profile.phone&&await conflictingIdentity(lead,'phone',profile.phone))conflicts.push({field:'phone'});
+  if(profile.email&&(formatEmail(c.email)||relayEmail(c.email))!==profile.email&&await conflictingIdentity(lead,'email',profile.email))conflicts.push({field:'email'});
+  const decision=contactPatch(c,{displayName:profile.displayName,phone:conflicts.some(item=>item.field==='phone')?'':profile.phone,email:conflicts.some(item=>item.field==='email')?'':profile.email},lead);
+  if(Object.keys(decision.patch).length){
+   try{const updated=await api('/contacts/'+encodeURIComponent(c.id),'PUT',decision.patch);Object.assign(c,updated?.contact||decision.patch);}
+   catch(error){console.error('contact update',error instanceof Error?error.message:'failed');}
+  }
+  c.identityConflicts=[...(c.identityConflicts||[]),...conflicts,...decision.conflicts];
+  return decision;
+ }
+ function rememberIdentity(s,c,seen){
+  const placeholder=isPlaceholderContact(c,s.leadId||'');
+  s.yelpLeadId=s.leadId;
+  s.identity={display:(!placeholder&&textName(c))||seen?.displayName?.display||s.identity?.display||'',firstName:(!placeholder&&textOf(c.firstName))||seen?.displayName?.firstName||s.identity?.firstName||'',lastName:placeholder?(seen?.displayName?.lastName||''):textOf(c.lastName),phone:formatPhone(c.phone)||s.identity?.phone||'',email:formatEmail(c.email)||relayEmail(c.email)||s.identity?.email||''};
+  s.identityConflicts=c.identityConflicts||[];
+ }
+ function textName(c){return [c.firstName,c.lastName].filter(Boolean).join(' ');}
+ function textOf(value){return typeof value==='string'?value.trim():'';}
  async function readState(c,lead){
   const notes=(await api(`/contacts/${c.id}/notes`)).notes||[];
   const states=notes.map(n=>{const m=(n.bodyText||n.body||'').match(/LUX_YELP_STATE_V1:([A-Za-z0-9+/=]+)/);return m?JSON.parse(Buffer.from(m[1],'base64').toString()):null;}).filter(Boolean).sort((a,b)=>b.revision-a.revision);
@@ -89,7 +127,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   return store.acquire(lock,key);
  }
  async function save(c,s){s.revision++;await api(`/contacts/${c.id}/notes`,'POST',{title:'Yelp responder — processing state',body:statePrefix+Buffer.from(JSON.stringify(s)).toString('base64')});}
- async function snapshot(j,s,status){await store.snapshot({id:'yelp:'+j.leadId,leadId:j.leadId,contactId:j.contactId,name:'Yelp inquiry '+j.leadId,source:j.leadId===DUMMY?'test':'live',email:'',phone:'',status,updated:now(),messages:s.messages,events:s.processedEventIds.length,pending:!!s.pending});}
+ async function snapshot(j,s,status){const identity=s.identity||{};const name=[identity.firstName,identity.lastName].filter(Boolean).join(' ')||identity.display||'Yelp customer';await store.snapshot({id:'yelp:'+j.leadId,leadId:j.leadId,yelpLeadId:j.leadId,contactId:j.contactId,customerName:identity.display||name,name,source:j.leadId===DUMMY?'test':'live',email:identity.email||'',phone:identity.phone||'',schedule:s.schedule||null,identityConflicts:s.identityConflicts||[],status:s.schedule?.needed?'Needs to schedule':status,updated:now(),messages:s.messages,events:s.processedEventIds.length,pending:!!s.pending});}
  async function listIncoming(lead){return store.listIncoming?await store.listIncoming(lead):[];}
  async function alert(j,s,reason,draft=''){
   const receipt=await store.alert({businessId:BUSINESS,leadId:j.leadId,eventId:j.eventId,contactId:j.contactId,messages:s.messages,reason:reason.slice(0,2000),draft,agentVersion:VERSION,fingerprint:source});
@@ -108,7 +146,8 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   if(!await acquireLead(lock,key,e.eventId))throw Error('Another reply is already being delivered. Retry this customer message.');
   const j={key,leadId:e.leadId,eventId:e.eventId,phase:'preparing',created:receivedAt,eventAt:eventAt||null,receivedAt,version:VERSION,fingerprint:source};let c,s;
   try{
-   c=await getContact(e.leadId,true);j.contactId=c.id;s=await readState(c,e.leadId);
+   const opened=extractVerifiedContact({event:e,messages:[]});
+   c=await getContact(e.leadId,{displayName:opened.displayName,phone:opened.phone,email:opened.email});j.contactId=c.id;s=await readState(c,e.leadId);
    if(s.processedEventIds.includes(e.eventId)){
     j.phase='suppressed';await store.set(key,j);await store.release(lock,key);return response(j);
    }
@@ -116,6 +155,9 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:eventAt||receivedAt});
    const incoming=await listIncoming(e.leadId);
    if(incoming.some(ev=>isNewerThan(ev,current,s.messages))){
+    const seen=extractVerifiedContact({event:e,messages:s.messages,asked:s.contact||{}});
+    await updateContact(c,e.leadId,{displayName:seen.displayName,phone:seen.phone,email:seen.email});
+    rememberIdentity(s,c,seen);
     if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,'Ready to reply');await store.release(lock,key);return response(j);
    }
@@ -134,12 +176,26 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     else if(pendingJob.eventId!==e.eventId&&['preparing','ready'].includes(pendingJob.phase)&&await store.transition(pendingJob.key,pendingJob.phase,'cancelled'))delete s.pending;
    }
    if(s.stopped||s.paused){
+    const seen=extractVerifiedContact({event:e,messages:s.messages,asked:s.contact||{}});
+    await updateContact(c,e.leadId,{displayName:seen.displayName,phone:seen.phone,email:seen.email});
+    rememberIdentity(s,c,seen);
     if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
+   const seen=extractVerifiedContact({event:e,messages:s.messages,asked:s.contact||{}});
+   const blocked={phone:!!(seen.phone&&formatPhone(c.phone)!==seen.phone&&await conflictingIdentity(e.leadId,'phone',seen.phone)),email:!!(seen.email&&(formatEmail(c.email)||relayEmail(c.email))!==seen.email&&await conflictingIdentity(e.leadId,'email',seen.email))};
+   if(blocked.phone||blocked.email)c.identityConflicts=[...(c.identityConflicts||[]),...(blocked.phone?[{field:'phone'}]:[]),...(blocked.email?[{field:'email'}]:[])];
+   const plan=planAppointment({event:e,messages:s.messages,contact:c,memory:s.contact||{},blocked});
+   const incomingPhone=blocked.phone||(plan.extracted.phoneSource==='yelp-relay'&&formatPhone(c.phone))?'':plan.extracted.phone;
+   const incomingEmail=blocked.email||(plan.extracted.emailSource==='yelp-relay'&&(formatEmail(c.email)||relayEmail(c.email)))?'':plan.extracted.email;
+   await updateContact(c,e.leadId,{displayName:plan.extracted.displayName,phone:incomingPhone,email:incomingEmail});
+   s.contact=plan.memory;s.yelpLeadId=e.leadId;s.schedule=plan.schedule?{...plan.schedule,at:now()}:s.schedule?.needed?s.schedule:null;
+   rememberIdentity(s,c,plan.extracted);
+   if(c.identityConflicts?.length&&s.schedule&&!/was not merged|was not replaced/.test(s.schedule.detail||''))s.schedule.detail+=(c.identityConflicts.some(item=>item.kept)?' A different phone or email was not replaced on this customer.':' A different customer record already uses that phone or email, so it was not merged.');
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s);await store.set(key,j);await snapshot(j,s,'Preparing reply');
-   const result=await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete});j.result=result;
+   const drafted=plan.appointment&&!plan.asksPrice?null:await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete});
+   const result=appointmentDraft(plan,drafted);j.result=result;
    const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';

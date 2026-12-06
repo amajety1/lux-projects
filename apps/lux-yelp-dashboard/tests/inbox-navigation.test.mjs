@@ -121,6 +121,14 @@ test('pause and resume are explicit inbox actions',async()=>{
  assert.doesNotMatch(p.get('#list').innerHTML,/Bot paused/);
  assert.deepEqual(p.writes,['/api/attention','/api/attention']);
 });
+test('a scheduling request shows the missing contact details and does not say it is booked',async()=>{
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Jeff D.',name:'Jeff D.',source:'live',phone:'',email:'',updated:'2026-12-04T18:00:00Z',status:'Needs to schedule',schedule:{needed:true,booked:false,missing:['phone','email'],detail:'Missing phone number and email. No appointment has been booked.',at:'2026-12-04T18:00:00Z'},messages:[{role:'user',content:'Can I come in Saturday at 10am?',eventId:'A',at:'2026-12-04T18:00:00Z'}],activity:{label:'Automatic reply sent',description:'Yelp confirmed delivery of the automatic reply.',needsReview:false,at:'2026-12-04T18:01:00.000Z'}}]);
+ assert.match(p.get('#detail').innerHTML,/Needs to schedule/);
+ assert.match(p.get('#detail').innerHTML,/Missing phone number and email/);
+ assert.match(p.get('#detail').innerHTML,/No phone or email saved yet/);
+ assert.match(p.get('#list').innerHTML,/Needs to schedule/);
+ assert.doesNotMatch(p.get('#detail').innerHTML,/appointment is confirmed|confirmation was sent|you're all set/i);
+});
 test('a scheduled follow-up shows its time and can be cancelled',async()=>{
  const due='2026-07-16T14:00:00.000Z';
  const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-04T18:00:00Z',messages:[{role:'user',content:'How much is tint?',eventId:'A',at:'2026-12-04T18:00:00Z'}],followUp:{id:'follow-up:abc',status:'scheduled',dueAt:due,updated:due,error:'',cancelReason:''}}]);

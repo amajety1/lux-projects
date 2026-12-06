@@ -23,8 +23,10 @@ export async function ingestAgentAlert(req:Request){
  const db=env.DB!,now=new Date().toISOString(),id='yelp:'+v.leadId;
  const eventKey='agent-alert:'+Buffer.from(await digest(JSON.stringify([v.leadId,v.eventId]))).toString('hex');
  if(await db.prepare('SELECT key FROM cache WHERE key=?').bind(eventKey).first())return json({acknowledged:true,duplicate:true,conversationId:id,customerMessagesSent:0});
- const thread={id,leadId:v.leadId,contactId:typeof v.contactId==='string'?v.contactId:'',name:'Yelp inquiry '+v.leadId,source:v.leadId===DUMMY?'test':'live',email:'',phone:'',status:'Human follow-up',updated:now,messages:v.messages.map(cleanMessage).filter(Boolean),events:0,pending:false};
  const previous=await db.prepare('SELECT value FROM cache WHERE key=?').bind('yelp-thread:'+v.leadId).first<{value:string}>();
+ const prior=previous?JSON.parse(previous.value):{};
+ const priorName=typeof prior.customerName==='string'&&prior.customerName.trim()?prior.customerName:typeof prior.name==='string'&&!/^Yelp inquiry\b/.test(prior.name)?prior.name:'Yelp customer';
+ const thread={id,leadId:v.leadId,yelpLeadId:v.leadId,contactId:typeof v.contactId==='string'?v.contactId:prior.contactId||'',name:priorName,customerName:prior.customerName||priorName,source:v.leadId===DUMMY?'test':'live',email:prior.email||'',phone:prior.phone||'',schedule:prior.schedule||null,status:prior.schedule?.needed?'Needs to schedule':'Human follow-up',updated:now,messages:v.messages.map(cleanMessage).filter(Boolean),events:0,pending:false};
  thread.messages=mergeMessages(previous?JSON.parse(previous.value).messages:[],thread.messages);
  await saveMessages(v.leadId,thread.messages);
  const item={...newAttention(thread,{reason:v.reason},'automation',now),draft:v.draft,agentVersion:v.agentVersion,fingerprint:v.fingerprint,automationEventId:v.eventId};

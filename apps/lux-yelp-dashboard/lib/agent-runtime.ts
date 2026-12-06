@@ -15,6 +15,7 @@ import {isNewerThan} from './yelp-agent/turn-order.mjs';
 import {resetOwnedTest} from './yelp-agent/owned-test-reset.mjs';
 import {authorizeWithRetry} from './yelp-agent/authorize-retry.mjs';
 import {saveCustomerIdentity} from './customer-identity';
+import {formatEmail, formatPhone, relayEmail} from './customer-contact.mjs';
 import {scheduleAgentDelivery} from './follow-up-runtime';
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
 async function digest(s:string){return new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));}
@@ -32,7 +33,7 @@ export async function agentRuntime(req:Request){
  const get=async(key:string)=>{const r=await db.prepare('SELECT value FROM cache WHERE key=?').bind(key).first<{value:string}>();return r?JSON.parse(r.value):null;};
  const set=async(key:string,v:any)=>{await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(key,JSON.stringify(v)).run();};
  const store={get,set,
-  async acceptIncoming(e:any){if(e.customerName)await saveCustomerIdentity(e);await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+e.leadId+':'+e.eventId,JSON.stringify(e)).run();},
+  async acceptIncoming(e:any){const phone=formatPhone(e.customerPhone||e.phone||e.phoneNumber||e.temporaryPhoneNumber||e.temporary_phone_number);const email=formatEmail(e.customerEmail||e.email)||relayEmail(e.temporaryEmailAddress||e.temporary_email_address);if(e.customerName||phone||email||e.customerProfileUrl)await saveCustomerIdentity({...e,phone,email});await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+e.leadId+':'+e.eventId,JSON.stringify(e)).run();},
   async listIncoming(lead:string){const rows=await db.prepare("SELECT value FROM cache WHERE key LIKE ?").bind('agent-incoming:'+lead+':%').all<{value:string}>();return rows.results.map(r=>JSON.parse(r.value)).filter(e=>e.leadId===lead);},
   async unhandledIncoming(lead:string,event:string,processed:string[]){const events=await store.listIncoming(lead);const current=events.find(e=>e.eventId===event)||{eventId:event};return events.filter(e=>e.eventId!==event&&!processed.includes(e.eventId)&&isNewerThan(e,current));},
   async insertAttention(lead:string,item:any){await db.prepare('INSERT INTO attention_queue(id,value,revision) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING').bind('yelp:'+lead,JSON.stringify(item),String(item.revision||1)).run();},
