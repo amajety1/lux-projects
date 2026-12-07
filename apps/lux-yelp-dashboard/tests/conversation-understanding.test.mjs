@@ -67,6 +67,17 @@ test('a surname initial is not expanded, and a later time replaces the saved pre
  assert.deepEqual(moved.verified.offers, []);
 });
 
+test('vehicle wrapping is a vinyl service when the evidence is in the customer’s words', () => {
+ const text = "Question: What kind of service are you looking for?\nAnswer: Vehicle wrapping\nQuestion: What model and year is your vehicle?\nAnswer: Toyota RAV4";
+ const accepted = applyUnderstanding({scheduling: true, service: {key: 'vinyl', evidence: 'wrapping'}}, {messages: [{role: 'user', content: text}]});
+ assert.equal(accepted.verified.service, 'vinyl');
+ assert.equal(accepted.verified.serviceAmbiguous, false);
+ const unknown = applyUnderstanding({scheduling: true, service: {key: 'paint', evidence: 'wrapping'}}, {messages: [{role: 'user', content: text}]});
+ assert.equal(unknown.verified.service, '');
+ const invented = applyUnderstanding({scheduling: true, service: {key: 'vinyl', evidence: 'full color change'}}, {messages: [{role: 'user', content: text}]});
+ assert.equal(invented.verified.service, '');
+});
+
 test('a reply cannot claim a booking or a notification without the tool result', () => {
  assert.equal(replyGuard('Should I book that?', {}), '');
  assert.match(replyGuard("You're booked for Saturday.", {}), /appointment id/);

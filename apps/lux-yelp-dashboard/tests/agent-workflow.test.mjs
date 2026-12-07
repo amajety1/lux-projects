@@ -606,3 +606,82 @@ test('a busy contact link does not create a duplicate contact',async()=>{
  await assert.rejects(x.w.prepare(event),/held for internal review/);
  assert.equal(x.contacts.length,0);
 });
+const RAV4='Bj2OpRoCPly1Fxiyycrxvw';
+const rav4Form='Question: What kind of service are you looking for?\nAnswer: Vehicle wrapping\n\nQuestion: What kind of car do you have?\nAnswer: Toyota\n\nQuestion: What model and year is your vehicle?\nAnswer: RAV4';
+function rav4State(x){return JSON.parse(Buffer.from(x.notes.at(-1).body.split('LUX_YELP_STATE_V1:')[1],'base64').toString());}
+function rav4Interpret(messages){
+ const body=JSON.parse(messages.at(-1).content);
+ const users=body.conversation.filter(message=>message.role==='user').map(message=>message.content);
+ const latest=users.at(-1)||'';
+ const corpus=users.join('\n');
+ const out={scheduling:true};
+ const wrapping=corpus.match(/wrapping/i);
+ if(wrapping)out.service={key:'vinyl',evidence:wrapping[0]};
+ if(/saturday at 10/i.test(latest))out.preference={date:'2026-12-12',time:'10:00',evidence:'Saturday at 10'};
+ const phone=latest.match(/703-555-0199/);
+ if(phone)out.phone={value:phone[0],whose:'customer',evidence:phone[0]};
+ const email=latest.match(/rav4\.visit@example\.com/i);
+ if(email)out.email={value:email[0],whose:'customer',evidence:email[0]};
+ return JSON.stringify(out);
+}
+test('the RAV4 wrapping reply keeps the OpenAI rejection instead of an empty reply',async()=>{
+ const rejection="'messages' must contain the word 'json' in some form, to use 'response_format' of type 'json_object'.";
+ const x=setup({mode:'production',now:()=>'2026-12-07T16:37:00.000Z',complete:async messages=>{
+  const system=String(messages?.[0]?.content||'');
+  if(system.includes('LUX_INTERPRET_V1'))return rav4Interpret(messages);
+  throw Error(rejection);
+ }});
+ const turned=await x.w.prepare({businessId:BUSINESS,leadId:RAV4,eventId:'rav4-yes',userType:'CONSUMER',customerName:'Aniket M.',text:'yes',original:rav4Form});
+ const reply=JSON.parse(turned.plan_json).reply;
+ assert.equal(rav4State(x).verified.service,'vinyl');
+ assert.match(reply,/consultation/i);
+ assert.doesNotMatch(reply,/person at the shop will check the calendar/i);
+ assert.doesNotMatch(x.snapshots.at(-1).schedule.detail,/The reply was empty/);
+ assert.equal(x.snapshots.at(-1).schedule.diagnostics.kind,'api-rejection');
+ assert.match(x.snapshots.at(-1).schedule.diagnostics.summary, /word 'json'/);
+ assert.doesNotMatch(x.snapshots.at(-1).schedule.detail,/Waiting for the service to schedule/);
+ assert.equal(x.apiLog.some(call=>String(call.path).includes('/calendars/')),false);
+ assert.equal(x.control.posts||0,0);
+});
+test('the RAV4 conversation collects the vinyl consultation and then reads availability without booking',async()=>{
+ let clock='2026-12-07T16:30:00.000Z';
+ const x=setup({mode:'production',now:()=>clock,complete:async messages=>{
+  const system=String(messages?.[0]?.content||'');
+  if(system.includes('LUX_INTERPRET_V1'))return rav4Interpret(messages);
+  if(system.includes('LUX_SCHEDULE_REPLY_V1')){
+   assert.match(system,/\bjson\b/i);
+   const booking=JSON.parse(messages.at(-1).content).toolResult;
+   if(booking.type==='need-time')return JSON.stringify({reply:`What day and time works for the ${booking.purpose}?`});
+   if(booking.type==='need-contact')return JSON.stringify({reply:'What phone number and email should I use for the consultation?'});
+   if(booking.type==='offer')return JSON.stringify({reply:`${booking.offers[0].label} is open for a ${booking.service} ${booking.purpose}. Should I book that?`});
+   return JSON.stringify({reply:'Which detail is still missing for the consultation?'});
+  }
+  return JSON.stringify({reply:'A vinyl wrap depends on the vehicle.'});
+ }});
+ const base={businessId:BUSINESS,leadId:RAV4,userType:'CONSUMER',customerName:'Aniket M.'};
+ const form=await x.w.prepare({...base,eventId:'rav4-form',text:rav4Form});
+ assert.equal(rav4State(x).verified.service,'vinyl');
+ assert.match(JSON.parse(form.plan_json).reply,/consultation/i);
+ assert.doesNotMatch(JSON.parse(form.plan_json).reply,/person at the shop will check the calendar/i);
+ clock='2026-12-07T16:37:00.000Z';
+ const yes=await x.w.prepare({...base,eventId:'rav4-yes',text:'yes'});
+ assert.equal(rav4State(x).verified.service,'vinyl');
+ assert.match(JSON.parse(yes.plan_json).reply,/day and time/i);
+ assert.match(JSON.parse(yes.plan_json).reply,/consultation/i);
+ assert.doesNotMatch(JSON.parse(yes.plan_json).reply,/person at the shop will check the calendar/i);
+ assert.doesNotMatch(x.snapshots.at(-1).schedule.detail,/Waiting for the service to schedule/);
+ const timed=await x.w.prepare({...base,eventId:'rav4-time',text:'Saturday at 10am'});
+ assert.match(JSON.parse(timed.plan_json).reply,/phone number and email/i);
+ assert.equal(x.apiLog.some(call=>String(call.path).includes('/calendars/')),false);
+ const details=await x.w.prepare({...base,eventId:'rav4-details',text:'Phone 703-555-0199. Email rav4.visit@example.com'});
+ const reply=JSON.parse(details.plan_json).reply;
+ assert.equal(rav4State(x).verified.service,'vinyl');
+ assert.match(x.snapshots.at(-1).schedule.detail,/consultation/);
+ assert.match(reply,/consultation/);
+ assert.match(reply,/Should I book that/);
+ assert.doesNotMatch(reply,/person at the shop will check the calendar/i);
+ assert.ok(x.apiLog.some(call=>call.path==='/calendars/waPlu1khCOL0Slmsgx4R'));
+ assert.ok(x.apiLog.some(call=>call.path==='/calendars/waPlu1khCOL0Slmsgx4R/schedule'));
+ assert.equal(x.apiLog.some(call=>call.method==='POST'&&String(call.path).includes('/appointments')),false);
+ assert.equal(x.control.posts||0,0);
+});

@@ -18,20 +18,81 @@ async function approvedPrice(draft, input) {
  } catch { /* a scheduling reply can still be sent without a price */ }
  return '';
 }
+export function classifyReplyFailure(error) {
+ const message = error instanceof Error ? error.message : String(error || 'Reply generation failed');
+ const name = error?.name || '';
+ if (error?.replyFailure === 'malformed-output' || error?.replyFailure === 'reply-guard') return {kind: error.replyFailure, summary: message};
+ if (name === 'AbortError' || name === 'TimeoutError' || /timeout|deadline exceeded|aborted/i.test(message)) return {kind: 'timeout', summary: message};
+ if (/did not return JSON|Unexpected token|not valid JSON|without a reply/i.test(message) || error instanceof SyntaxError) return {kind: 'malformed-output', summary: message};
+ return {kind: 'api-rejection', summary: message};
+}
+async function readReply(complete, messages) {
+ let raw;
+ try { raw = await complete(messages); }
+ catch (error) { throw error; }
+ let parsed;
+ try { parsed = parseModelJson(raw); }
+ catch (error) {
+  const failed = new Error(error instanceof Error ? error.message : 'Model did not return JSON');
+  failed.replyFailure = 'malformed-output';
+  throw failed;
+ }
+ const reply = String(parsed?.reply || '').trim();
+ if (!reply) {
+  const failed = new Error('The model JSON did not include a reply.');
+  failed.replyFailure = 'malformed-output';
+  throw failed;
+ }
+ return reply;
+}
+function continuation(action, extra) {
+ if (extra.appointmentId) return `Your ${extra.purpose || 'appointment'} is booked as appointment ${extra.appointmentId}. That is the reserved time, not a promise the work will be finished that day. This Yelp chat is the confirmation.`;
+ if (action.type === 'need-time') return `What day and time works for the ${action.purposeLabel || 'visit'}?`;
+ if (action.type === 'need-contact') {
+  const missing = action.missing || [];
+  if (missing.includes('phone') && missing.includes('email')) return "What's the best phone number and email for the appointment?";
+  if (missing.includes('phone')) return "What's the best phone number for the appointment?";
+  return "What's the best email for the appointment?";
+ }
+ if (action.type === 'need-service') return 'Which service should I schedule: window tint, ceramic coating, detailing, ECU tuning, PPF, or vinyl?';
+ if (action.type === 'confirm-special') return 'Do you want the $199 tint special, or regular window tint?';
+ if (action.type === 'clarify-service') return 'Which service should I schedule?';
+ if (action.type === 'clarify-offer' && action.offers?.length) return `Which of these times should I use: ${action.offers.map(offer => offer.label).join('; ')}?`;
+ if (action.type === 'offer' && action.offers?.length) {
+  const times = action.offers.map(offer => offer.label).join('; ');
+  return action.exact ? `${times} is open for a ${action.serviceName} ${action.purposeLabel}. Should I book that?` : `That time isn't open. I can do ${times}. Which works?`;
+ }
+ if (action.type === 'contact-conflict') return "That phone and email are on two different customer records, so I didn't combine them. Which record should I use?";
+ if (action.type === 'calendar-unavailable') return "I can't read the shop calendar right now, so I have not offered a time.";
+ return '';
+}
 async function safeReply(complete, messages, action, extra) {
  const booking = toolResult(action, extra);
+ const request = replyRequest({messages, booking, priceDraft: extra.priceDraft || ''});
  let reply = '';
- try { reply = String(parseModelJson(await complete(replyRequest({messages, booking, priceDraft: extra.priceDraft || ''}))).reply || ''); }
- catch { reply = ''; }
- let problem = replyGuard(reply, {appointmentId: extra.appointmentId || ''});
- if (problem) {
-  try { reply = String(parseModelJson(await complete([...replyRequest({messages, booking, priceDraft: extra.priceDraft || ''}), {role: 'assistant', content: reply || '(empty)'}, {role: 'user', content: `Rewrite the customer reply. ${problem} appointmentId is ${extra.appointmentId || 'absent'}.`}])).reply || ''); }
-  catch { reply = ''; }
-  problem = replyGuard(reply, {appointmentId: extra.appointmentId || ''});
+ let failure = null;
+ try { reply = await readReply(complete, request); }
+ catch (error) { failure = classifyReplyFailure(error); }
+ if (!failure) {
+  const problem = replyGuard(reply, {appointmentId: extra.appointmentId || ''});
+  if (problem) failure = {kind: 'reply-guard', summary: problem};
  }
- if (!problem) return {reply, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
- if (extra.appointmentId) return {reply: `Your ${extra.purpose || 'appointment'} is booked as appointment ${extra.appointmentId}. That is the reserved time, not a promise the work will be finished that day. This Yelp chat is the confirmation.`, handoff: !!action.handoff, nextActor: 'lux', handoffReason: action.schedule?.diagnostics?.summary || ''};
- return {reply: 'I can’t confirm that appointment yet. A person at the shop will check the calendar.', handoff: true, nextActor: 'lux', handoffReason: problem};
+ if (failure && failure.kind !== 'timeout') {
+  try {
+   const rewritten = await readReply(complete, [...request, {role: 'assistant', content: reply || '(empty)'}, {role: 'user', content: `Rewrite the customer reply as one JSON object. ${failure.summary} appointmentId is ${extra.appointmentId || 'absent'}.`}]);
+   const problem = replyGuard(rewritten, {appointmentId: extra.appointmentId || ''});
+   if (!problem) return {reply: rewritten, failure: null, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
+   reply = rewritten;
+   failure = {kind: 'reply-guard', summary: problem};
+  } catch (error) {
+   const next = classifyReplyFailure(error);
+   if (failure.kind !== 'api-rejection') failure = next;
+  }
+ }
+ if (!failure) return {reply, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
+ const grounded = continuation(action, extra);
+ if (grounded) return {reply: grounded, failure, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: failure.summary};
+ return {reply: 'I don’t have that appointment confirmed.', failure, handoff: true, nextActor: 'lux', handoffReason: failure.summary};
 }
 function settle(action, result) {
  const normalized = result?.status === 'busy' ? {...result, status: 'uncertain', reason: result.reason || 'Another booking for this calendar is already in progress.'} : (result || {});
@@ -60,6 +121,7 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  if (!understanding.ok) {
   const action = {type: 'interpretation-failed', handoff: true, nextActor: 'lux', missing: [], offers: [], schedule: failedSchedule(understanding.diagnostics.summary)};
   const reply = await safeReply(complete, messages, action, {knownPhone, knownEmail, appointmentId: ''});
+  recordReplyFailure(action, reply);
   return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule.diagnostics, scheduling: true};
  }
  const fields = {serviceKey: understanding.verified.serviceAmbiguous ? '' : understanding.verified.service, ambiguousService: !!understanding.verified.serviceAmbiguous, specialConfirmed: !!understanding.verified.specialConfirmed, preference: understanding.verified.preference, selection: understanding.selection, offers: understanding.verified.offers || [], knownPhone, knownEmail, phoneRefused: !!understanding.verified.phoneRefused, emailRefused: !!understanding.verified.emailRefused, ambiguousContact: !!understanding.ambiguousContact && (!knownPhone || !knownEmail), now: clock};
@@ -85,5 +147,11 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  if (action.serviceKey) understanding.verified.service = action.serviceKey;
  const priceDraft = understanding.asksPrice || wantsPrice ? await approvedPrice(draft, {messages, pricing, complete, reviewComplete}) : '';
  const reply = await safeReply(complete, messages, action, {knownPhone, knownEmail, phoneRefused: understanding.verified.phoneRefused, emailRefused: understanding.verified.emailRefused, priceDraft, appointmentId: action.appointmentId || '', purpose: action.purposeLabel || ''});
+ recordReplyFailure(action, reply);
  return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule?.diagnostics || understanding.diagnostics, scheduling: true};
+}
+function recordReplyFailure(action, reply) {
+ if (!reply?.failure || !action?.schedule) return;
+ action.schedule.diagnostics = {kind: reply.failure.kind, summary: reply.failure.summary};
+ action.schedule.detail = [action.schedule.detail, reply.failure.summary].filter(Boolean).join(' ');
 }
