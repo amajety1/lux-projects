@@ -1,11 +1,12 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';
 import {createWorkflow,BUSINESS,DUMMY} from '../lib/yelp-agent/workflow.mjs';
-import {ASK_BOTH,ASK_EMAIL,CHECK_TIME,DECLINED_CHECK} from '../lib/customer-contact.mjs';
+import {ASK_BOTH} from '../lib/customer-contact.mjs';
 import {LOCATION} from '../lib/yelp-agent/ghl-client.mjs';
+import {ASK_SERVICE,SERVICES} from '../lib/scheduling.mjs';
 const pricing='Approved retail source. '.repeat(8)+'Roof panel wrap is $400.';
 const candidate={action:'reply',reply:'A gloss-black roof wrap is typically about $400.',handoff:false,handoffReason:'',understood:{vehicle:'Civic',request:'roof wrap',scope:'roof',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'roof wrap'}]};
 const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUMER',text:'Gloss black roof wrap for a Civic?'};
- function setup({draft=candidate,audit=true,mode='test',complete,produce}={}){
+ function setup({draft=candidate,audit=true,mode='test',complete,produce,now}={}){
  const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[],apiLog=[];let calls=0;
  const control={misses:0,replace:null};
  const api=async(path,method='GET',body)=>{
@@ -23,11 +24,22 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
   if(path.endsWith('/notes')){if(method==='POST'){notes.push({body:body.body});return {note:{id:String(notes.length)}};}return {notes};}
   if(path.endsWith('/tags')){const id=decodeURIComponent(path.split('/')[2]);const contact=contacts.find(c=>c.id===id)||contacts[0];contact.tags||=[];if(method==='DELETE')contact.tags=contact.tags.filter(t=>!(body.tags||[]).includes(t));else contact.tags.push(...body.tags);return {};}
   if(path.endsWith('/tasks'))return {task:{id:'task1',assignedTo:body.assignedTo}};
+  if(path.startsWith('/calendars/events/appointments')&&method==='POST'){
+   control.posts=(control.posts||0)+1;
+   if(control.appointmentMode==='timeout-created'&&control.posts===1){control.events=[{id:'appt-reconciled',calendarId:body.calendarId,contactId:body.contactId,startTime:body.startTime,endTime:body.endTime,appointmentStatus:'confirmed',description:body.description}];const error=Error('The operation was aborted due to timeout');error.name='TimeoutError';throw error;}
+   if(control.appointmentMode==='timeout'){const error=Error('The operation was aborted due to timeout');error.name='TimeoutError';throw error;}
+   if(control.appointmentMode==='denied')throw Error('GHL POST /calendars/events/appointments returned 403');
+   const row={id:'appt-'+control.posts,...body,appointmentStatus:'confirmed'};(control.appointments||=[]).push(row);control.events=[...(control.events||[]),{id:row.id,calendarId:body.calendarId,contactId:body.contactId,startTime:body.startTime,endTime:body.endTime,appointmentStatus:'confirmed',description:body.description}];return row;
+  }
+  if(path.startsWith('/calendars/events'))return {events:control.events||[]};
+  if(path.includes('/free-slots'))return {};
+  if(path.includes('/schedule'))return {rules:control.scheduleRules||[]};
+  if(method==='GET'&&/^\/calendars\/[^/?]+$/.test(path.split('?')[0])){const id=decodeURIComponent(path.split('?')[0].split('/')[2]);const shared=id===SERVICES.tint.calendarId||id===SERVICES.tintSpecial.calendarId?'tint-staff':'staff-'+id;return {calendar:{id,teamMembers:[{userId:shared}]}};}
   throw Error('Unexpected API call '+path);
  };
  const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async listIncoming(lead){return [...values.entries()].filter(([k,v])=>String(k).startsWith('incoming:')&&v?.leadId===lead).map(([,v])=>structuredClone(v));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async completeDraft(k,v){const current=values.get(k);if(!current||current.phase!=='preparing')return false;values.set(k,structuredClone(v));return true;},async attention(lead){return queue.get(lead);},async saveAttention(lead,item){queue.set(lead,structuredClone(item));},async insertAttention(lead,item){if(!queue.has(lead))queue.set(lead,structuredClone(item));},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
- const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{})});
+ const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{})});
  return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control};
 }
 test('exact candidate -> single authorization -> confirmed receipt; retries never send twice',async()=>{
@@ -313,31 +325,32 @@ test('a manually corrected name is preserved and a conflicting phone is not merg
  assert.equal(conflict.contacts[1].phone,undefined);
  assert.equal(conflict.contacts[0].phone,'+17035550100');
 });
-test('appointment collection asks for missing details and never confirms a booking',async()=>{
+test('appointment collection asks for the service before contact details and never confirms a booking',async()=>{
  const ask=setup();
  const both=await ask.w.prepare({...event,eventId:'appt-both',text:'Can I come in Saturday at 10am?'});
  assert.equal(both.action,'reply');
- assert.equal(JSON.parse(both.plan_json).reply,ASK_BOTH);
+ assert.equal(JSON.parse(both.plan_json).reply,ASK_SERVICE);
  assert.equal(ask.calls(),0);
  assert.equal(ask.snapshots.at(-1).status,'Needs to schedule');
- assert.match(ask.snapshots.at(-1).schedule.detail,/Missing phone number and email/);
  assert.equal(ask.snapshots.at(-1).schedule.booked,false);
+ assert.equal(ask.control.posts||0,0);
  const job=await ask.store.get(JSON.parse(both.plan_json).job_key);
  assert.equal(job.obligation,'customer');
  const one=setup();
  const emailOnly=await one.w.prepare({...event,eventId:'appt-email',text:'I want an appointment. Call me at 703-555-0100.'});
- assert.equal(JSON.parse(emailOnly.plan_json).reply,ASK_EMAIL);
+ assert.equal(JSON.parse(emailOnly.plan_json).reply,ASK_SERVICE);
  assert.equal(one.contacts[0].phone,'+17035550100');
+ assert.equal(one.control.posts||0,0);
  const ready=setup();
  const checked=await ready.w.prepare({...event,eventId:'appt-ready',text:'Please schedule Saturday. My number is 703-555-0100 and my email is jeff@example.com.'});
- assert.equal(JSON.parse(checked.plan_json).reply,CHECK_TIME);
- assert.equal((await ready.store.get(JSON.parse(checked.plan_json).job_key)).obligation,'lux');
+ assert.equal(JSON.parse(checked.plan_json).reply,ASK_SERVICE);
+ assert.equal((await ready.store.get(JSON.parse(checked.plan_json).job_key)).obligation,'customer');
  assert.equal(ready.snapshots.at(-1).schedule.booked,false);
  assert.equal(ready.calls(),0);
  const refused=setup();
  await refused.w.prepare({...event,eventId:'appt-ask',text:'Can I book Saturday?'});
  const declined=await refused.w.prepare({...event,eventId:'appt-no',text:"I'd rather not share my phone or email."});
- assert.equal(JSON.parse(declined.plan_json).reply,DECLINED_CHECK);
+ assert.equal(JSON.parse(declined.plan_json).reply,ASK_SERVICE);
  assert.equal(refused.contacts[0].phone,undefined);
  assert.equal(refused.contacts[0].email,undefined);
  assert.match(refused.snapshots.at(-1).schedule.detail,/declined/);
@@ -355,4 +368,71 @@ test('a ceramic intake form is priced instead of a scheduling acknowledgment',as
  assert.equal(x.calls(),1);
  assert.equal(visit.action,'reply');
  assert.equal(JSON.parse(visit.plan_json).reply.includes('booked'),false);
+});
+test('a chosen tint time is booked once, and a duplicate event does not create another appointment',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const x=setup({now:()=>clock});
+ const offer=await x.w.prepare({...event,eventId:'tint-ask',text:'I need window tint on Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ assert.match(JSON.parse(offer.plan_json).reply,/Should I book that/);
+ assert.equal(x.calls(),0);
+ assert.equal(x.control.posts||0,0);
+ const booked=await x.w.prepare({...event,eventId:'tint-yes',text:'Yes, book that.'});
+ const reply=JSON.parse(booked.plan_json).reply;
+ assert.match(reply,/You're booked/);
+ assert.match(reply,/not a promise the work will be finished/);
+ assert.doesNotMatch(reply,/email or text|text message|confirmation email/i);
+ assert.equal(x.control.posts,1);
+ assert.equal(x.control.appointments[0].toNotify,false);
+ assert.equal(x.control.appointments[0].description,'luxPurpose=drop_off');
+ assert.equal(x.control.appointments[0].calendarId,SERVICES.tint.calendarId);
+ assert.equal(x.snapshots.at(-1).status,'Appointment booked');
+ assert.equal(x.snapshots.at(-1).schedule.booked,true);
+ assert.equal(x.snapshots.at(-1).schedule.appointment.id,'appt-1');
+ assert.equal((await x.store.get(JSON.parse(booked.plan_json).job_key)).obligation,'lux');
+ await x.w.prepare({...event,eventId:'tint-yes',text:'Yes, book that.'});
+ assert.equal(x.control.posts,1);
+});
+test('an unavailable time offers alternatives and a failed or uncertain write is not a confirmation',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const closed=setup({now:()=>clock});
+ const alternative=await closed.w.prepare({...event,eventId:'tint-late',text:'Window tint Saturday at 4:30pm. My number is 703-555-0100 and my email is jeff@example.com.'});
+ assert.match(JSON.parse(alternative.plan_json).reply,/isn't open/);
+ assert.equal(closed.control.posts||0,0);
+ const missed=setup({now:()=>clock});
+ await missed.w.prepare({...event,eventId:'tint-ask',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ missed.control.appointmentMode='timeout';
+ const uncertain=await missed.w.prepare({...event,eventId:'tint-yes',text:'Yes.'});
+ assert.match(JSON.parse(uncertain.plan_json).reply,/couldn't confirm/);
+ assert.equal(missed.snapshots.at(-1).status,'Booking unconfirmed');
+ assert.equal(missed.snapshots.at(-1).schedule.booked,false);
+ assert.equal(missed.control.posts,2);
+ const denied=setup({now:()=>clock});
+ await denied.w.prepare({...event,eventId:'tint-ask',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ denied.control.appointmentMode='denied';
+ const failed=await denied.w.prepare({...event,eventId:'tint-yes',text:'Yes.'});
+ assert.match(JSON.parse(failed.plan_json).reply,/couldn't book/);
+ assert.match(denied.snapshots.at(-1).schedule.detail,/calendars\/events.write/);
+ assert.equal(denied.snapshots.at(-1).schedule.booked,false);
+ const recovered=setup({now:()=>clock});
+ await recovered.w.prepare({...event,eventId:'tint-ask',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ recovered.control.appointmentMode='timeout-created';
+ const found=await recovered.w.prepare({...event,eventId:'tint-yes',text:'Yes.'});
+ assert.match(JSON.parse(found.plan_json).reply,/You're booked/);
+ assert.equal(recovered.snapshots.at(-1).schedule.appointment.id,'appt-reconciled');
+ assert.equal(recovered.control.posts,1);
+});
+test('a wrap visit is a vinyl consultation and a price question is still priced',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const priced=setup({now:()=>clock});
+ await priced.w.prepare({...event,eventId:'price-only',text:'How much is a roof wrap?'});
+ assert.equal(priced.calls(),1);
+ assert.equal(priced.control.posts||0,0);
+ const visit=setup({now:()=>clock});
+ const offer=await visit.w.prepare({...event,eventId:'wrap-visit',text:'How much is a roof wrap, and can I come in Saturday at 10am? My number is 703-555-0100 and my email is jeff@example.com.'});
+ const reply=JSON.parse(offer.plan_json).reply;
+ assert.equal(visit.calls(),1);
+ assert.match(reply,/\$400/);
+ assert.match(reply,/consultation/);
+ assert.equal(visit.control.posts||0,0);
+ assert.equal(visit.control.appointments,undefined);
 });

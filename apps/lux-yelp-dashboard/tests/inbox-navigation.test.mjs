@@ -129,6 +129,19 @@ test('a scheduling request shows the missing contact details and does not say it
  assert.match(p.get('#list').innerHTML,/Needs to schedule/);
  assert.doesNotMatch(p.get('#detail').innerHTML,/appointment is confirmed|confirmation was sent|you're all set/i);
 });
+test('a booked appointment stays visible after the Yelp reply and does not claim an email or text',async()=>{
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Jeff D.',name:'Jeff D.',source:'live',phone:'+17035550100',email:'jeff@example.com',updated:'2026-12-12T15:00:00Z',status:'Appointment booked',schedule:{needed:false,booked:true,phase:'booked',detail:"You're booked for a window tint drop-off. Appointment appt-1.",appointment:{id:'appt-1',service:'window tint',purpose:'drop_off',start:'2026-12-12T15:00:00.000Z'},notification:{sender:'yelp',ghlAutomations:false,status:'not-requested'},at:'2026-12-12T15:00:00Z'},messages:[{role:'assistant',content:"You're booked for a window tint drop-off on Saturday, December 12 at 10:00 AM. That's the drop-off time, not a promise the work will be finished that day.",eventId:'reply:A',at:'2026-12-12T15:01:00Z'}]}]);
+ assert.match(p.get('#detail').innerHTML,/Appointment booked/);
+ assert.match(p.get('#detail').innerHTML,/appt-1/);
+ assert.match(p.get('#detail').innerHTML,/GoHighLevel was not asked to text or email/);
+ assert.doesNotMatch(p.get('#detail').innerHTML,/confirmation email|confirmation text|text message was sent/i);
+});
+test('an unconfirmed or failed booking tells the shop what to check',async()=>{
+ const failed=await inbox([{id:'yelp:A',leadId:'A',customerName:'Jeff D.',name:'Jeff D.',source:'live',updated:'2026-12-12T15:00:00Z',status:'Scheduling failed',schedule:{needed:true,booked:false,phase:'failed',detail:'Scheduling failed: GHL POST returned 403. The server token needs calendars/events.write. No appointment has been booked.',appointment:null,at:'2026-12-12T15:00:00Z'},messages:[{role:'user',content:'Yes, book that.',eventId:'A',at:'2026-12-12T15:00:00Z'}]}]);
+ assert.match(failed.get('#detail').innerHTML,/Scheduling failed/);
+ assert.match(failed.get('#detail').innerHTML,/calendars\/events.write/);
+ assert.equal(failed.get('#detail').innerHTML.includes('Appointment booked'),false);
+});
 test('a scheduled follow-up shows its time and can be cancelled',async()=>{
  const due='2026-07-16T14:00:00.000Z';
  const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Customer A',name:'Customer A',source:'live',updated:'2026-12-04T18:00:00Z',messages:[{role:'user',content:'How much is tint?',eventId:'A',at:'2026-12-04T18:00:00Z'}],followUp:{id:'follow-up:abc',status:'scheduled',dueAt:due,updated:due,error:'',cancelReason:''}}]);

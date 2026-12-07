@@ -90,7 +90,8 @@ export function isPlaceholderContact(contact, leadId = '') {
 export function wantsAppointment(text) {
  const value = String(text || '');
  if (APPOINTMENT.test(value)) return true;
- return WHEN.test(value) && WHEN_VERB.test(value);
+ if (WHEN.test(value) && WHEN_VERB.test(value)) return true;
+ return WHEN.test(value) && /\b(?:window tint|tint|ceramic|detailing|paint correction|ecu|ppf|vinyl|wrap|consultation)\b/i.test(value);
 }
 export function asksPrice(text) {
  return PRICE.test(String(text || ''));
@@ -211,7 +212,7 @@ export function contactPatch(contact, incoming, leadId = '') {
 
 export function createContactBody({leadId, locationId, tags, profile}) {
  const name = profile.displayName.display ? profile.displayName : {firstName: 'Yelp customer', lastName: ''};
- const body = {locationId, firstName: name.firstName || 'Yelp customer', source: 'Yelp', type: 'lead', dnd: true, tags};
+ const body = {locationId, firstName: name.firstName || 'Yelp customer', source: 'Yelp', type: 'lead', tags};
  if (name.lastName) body.lastName = name.lastName;
  if (profile.phone && !profile.conflicts.some(item => item.field === 'phone')) body.phone = profile.phone;
  if (profile.email && !profile.conflicts.some(item => item.field === 'email')) body.email = profile.email;
@@ -300,6 +301,14 @@ export function planAppointment({event = {}, messages = [], contact = {}, memory
 
 export function appointmentDraft(plan, drafted) {
  if (!plan.appointment) return drafted;
+ if (plan.scheduler) {
+  const scripted = plan.reply || '';
+  if (plan.asksPrice && drafted?.candidate?.reply && !claimsBooking(drafted.candidate.reply)) {
+   const reply = drafted.candidate.reply.includes(scripted) ? drafted.candidate.reply : `${drafted.candidate.reply}\n\n${scripted}`;
+   if (!claimsBooking(reply) || plan.scheduleBooked) return {...drafted, candidate: {...drafted.candidate, reply, handoff: plan.handoff, handoffReason: plan.handoffReason || '', nextActor: plan.nextActor}};
+  }
+  return {status: 'awaiting_human_review', candidate: {action: 'reply', reply: scripted, handoff: plan.handoff, handoffReason: plan.handoffReason || (plan.handoff ? 'Needs to schedule. No appointment was booked.' : ''), nextActor: plan.nextActor, understood: {}, evidence: []}, attempts: [{review: {pass: true, failures: [], evidence: 'appointment-booking'}}]};
+ }
  if (plan.asksPrice && drafted?.candidate?.reply && !claimsBooking(drafted.candidate.reply)) {
   const reply = drafted.candidate.reply.includes(plan.reply) ? drafted.candidate.reply : `${drafted.candidate.reply}\n\n${plan.reply}`;
   if (!claimsBooking(reply)) return {...drafted, candidate: {...drafted.candidate, reply, handoff: plan.handoff, handoffReason: plan.handoff ? 'Needs to schedule. No appointment was booked.' : '', nextActor: plan.nextActor}};

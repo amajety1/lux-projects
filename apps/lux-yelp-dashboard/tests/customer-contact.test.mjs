@@ -22,6 +22,7 @@ test('Yelp display names keep initials and never use the lead id as a surname', 
  assert.equal(body.lastName, 'D.');
  assert.notEqual(body.lastName, lead);
  assert.equal(body.firstName.includes(lead), false);
+ assert.equal(body.dnd, undefined);
 });
 
 test('a manual name and a saved phone are not replaced by a blank or a different value', () => {

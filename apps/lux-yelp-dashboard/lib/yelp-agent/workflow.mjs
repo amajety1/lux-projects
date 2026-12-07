@@ -5,6 +5,8 @@ import {isExplicitPause,releaseAccidentalHold} from './attention-gate.mjs';
 import {blocksAuthorization,foldOlderEvents,isNewerThan} from './turn-order.mjs';
 import {obligationFor} from '../yelp-follow-up.mjs';
 import {appointmentDraft, contactPatch, createContactBody, extractVerifiedContact, formatEmail, formatPhone, isPlaceholderContact, planAppointment, relayEmail} from '../customer-contact.mjs';
+import {bookingResult, planVisit} from '../scheduling.mjs';
+import {commitBooking, loadLiveSchedule} from '../ghl-booking.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -127,7 +129,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   return store.acquire(lock,key);
  }
  async function save(c,s){s.revision++;await api(`/contacts/${c.id}/notes`,'POST',{title:'Yelp responder — processing state',body:statePrefix+Buffer.from(JSON.stringify(s)).toString('base64')});}
- async function snapshot(j,s,status){const identity=s.identity||{};const name=[identity.firstName,identity.lastName].filter(Boolean).join(' ')||identity.display||'Yelp customer';await store.snapshot({id:'yelp:'+j.leadId,leadId:j.leadId,yelpLeadId:j.leadId,contactId:j.contactId,customerName:identity.display||name,name,source:j.leadId===DUMMY?'test':'live',email:identity.email||'',phone:identity.phone||'',schedule:s.schedule||null,identityConflicts:s.identityConflicts||[],status:s.schedule?.needed?'Needs to schedule':status,updated:now(),messages:s.messages,events:s.processedEventIds.length,pending:!!s.pending});}
+ async function snapshot(j,s,status){const identity=s.identity||{};const name=[identity.firstName,identity.lastName].filter(Boolean).join(' ')||identity.display||'Yelp customer';const label=s.schedule?.booked?'Appointment booked':s.schedule?.phase==='uncertain'?'Booking unconfirmed':s.schedule?.phase==='failed'?'Scheduling failed':s.schedule?.needed?'Needs to schedule':status;await store.snapshot({id:'yelp:'+j.leadId,leadId:j.leadId,yelpLeadId:j.leadId,contactId:j.contactId,customerName:identity.display||name,name,source:j.leadId===DUMMY?'test':'live',email:identity.email||'',phone:identity.phone||'',schedule:s.schedule||null,identityConflicts:s.identityConflicts||[],status:label,updated:now(),messages:s.messages,events:s.processedEventIds.length,pending:!!s.pending});}
  async function listIncoming(lead){return store.listIncoming?await store.listIncoming(lead):[];}
  async function alert(j,s,reason,draft=''){
   const receipt=await store.alert({businessId:BUSINESS,leadId:j.leadId,eventId:j.eventId,contactId:j.contactId,messages:s.messages,reason:reason.slice(0,2000),draft,agentVersion:VERSION,fingerprint:source});
@@ -189,7 +191,23 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    const incomingPhone=blocked.phone||(plan.extracted.phoneSource==='yelp-relay'&&formatPhone(c.phone))?'':plan.extracted.phone;
    const incomingEmail=blocked.email||(plan.extracted.emailSource==='yelp-relay'&&(formatEmail(c.email)||relayEmail(c.email)))?'':plan.extracted.email;
    await updateContact(c,e.leadId,{displayName:plan.extracted.displayName,phone:incomingPhone,email:incomingEmail});
-   s.contact=plan.memory;s.yelpLeadId=e.leadId;s.schedule=plan.schedule?{...plan.schedule,at:now()}:s.schedule?.needed?s.schedule:null;
+   s.contact=plan.memory;s.yelpLeadId=e.leadId;
+   if(plan.appointment){
+    const clock=new Date(now());
+    const base={messages:s.messages,knownPhone:blocked.phone?'':plan.knownPhone,knownEmail:blocked.email?'':plan.knownEmail,phoneDeclined:!!plan.memory.phoneDeclined,emailDeclined:!!plan.memory.emailDeclined,blockedPhone:blocked.phone,blockedEmail:blocked.email,memory:s.scheduling||{},now:clock};
+    let visit=planVisit(base);
+    if(visit.needsCalendar){
+     try{const context=await loadLiveSchedule(api,clock);visit=planVisit({...base,memory:visit.memory,context});if(context.staffChanges?.length&&visit.schedule)visit.schedule.configuration=context.staffChanges;if(context.mismatches?.length&&visit.schedule)visit.schedule.mismatches=context.mismatches;}
+     catch(error){visit=planVisit({...base,memory:visit.memory,context:{error:error instanceof Error?error.message:'Calendar read failed'}});}
+    }
+    if(visit.commit){
+     s.scheduling=visit.memory;s.schedule={...visit.schedule,at:now()};rememberIdentity(s,c,plan.extracted);await snapshot(j,s,'Scheduling');
+     const result=await commitBooking({api,store,request:{...visit.commit,leadId:e.leadId,contactId:c.id,mismatches:visit.schedule?.mismatches||[]},now:clock});
+     visit=bookingResult(visit,result);
+    }
+    plan.reply=visit.reply;plan.handoff=visit.handoff;plan.nextActor=visit.nextActor;plan.handoffReason=visit.handoffReason||'';plan.scheduler=true;plan.scheduleBooked=!!visit.schedule?.booked;
+    s.scheduling=visit.memory;s.schedule=visit.schedule?{...visit.schedule,at:now()}:null;
+   }else s.schedule=s.schedule?.needed?s.schedule:null;
    rememberIdentity(s,c,plan.extracted);
    if(c.identityConflicts?.length&&s.schedule&&!/was not merged|was not replaced/.test(s.schedule.detail||''))s.schedule.detail+=(c.identityConflicts.some(item=>item.kept)?' A different phone or email was not replaced on this customer.':' A different customer record already uses that phone or email, so it was not merged.');
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
