@@ -141,6 +141,10 @@ test('an unconfirmed or failed booking tells the shop what to check',async()=>{
  assert.match(failed.get('#detail').innerHTML,/Scheduling failed/);
  assert.match(failed.get('#detail').innerHTML,/calendars\/events.write/);
  assert.equal(failed.get('#detail').innerHTML.includes('Appointment booked'),false);
+ const conflict=await inbox([{id:'yelp:A',leadId:'A',customerName:'Aniket',name:'Aniket',source:'live',updated:'2026-12-12T15:00:00Z',status:'Needs to schedule',schedule:{needed:true,booked:false,phase:'collecting',detail:'The phone and email match different GoHighLevel contacts. Nothing was merged. No appointment has been booked.',diagnostics:{kind:'contact-conflict',summary:'The phone and email match different GoHighLevel contacts.'},appointment:null,at:'2026-12-12T15:00:00Z'},messages:[{role:'user',content:'phone: 4044572790',eventId:'A',at:'2026-12-12T15:00:00Z'}]}]);
+ assert.match(conflict.get('#detail').innerHTML,/Contact records conflict/);
+ assert.match(conflict.get('#detail').innerHTML,/different GoHighLevel contacts/);
+ assert.doesNotMatch(conflict.get('#detail').innerHTML,/What's the best phone number/i);
 });
 test('a scheduled follow-up shows its time and can be cancelled',async()=>{
  const due='2026-07-16T14:00:00.000Z';

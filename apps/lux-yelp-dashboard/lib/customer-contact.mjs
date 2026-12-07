@@ -186,7 +186,7 @@ export function extractVerifiedContact({event = {}, messages = [], asked = {}} =
  return {displayName, phone, email, phoneSource, emailSource, ambiguous, rejectedOther: rejected === 'other'};
 }
 
-export function contactPatch(contact, incoming, leadId = '') {
+export function contactPatch(contact, incoming, leadId = '', options = {}) {
  const currentPhone = formatPhone(contact?.phone);
  const currentEmail = formatEmail(contact?.email) || relayEmail(contact?.email);
  const patch = {};
@@ -199,10 +199,12 @@ export function contactPatch(contact, incoming, leadId = '') {
  }
  if (incoming.phone) {
   if (!currentPhone) patch.phone = incoming.phone;
+  else if (currentPhone !== incoming.phone && options.replacePhone) patch.phone = incoming.phone;
   else if (currentPhone !== incoming.phone) conflicts.push({field: 'phone', kept: currentPhone});
  }
  if (incoming.email) {
   if (!currentEmail) patch.email = incoming.email;
+  else if (currentEmail !== incoming.email && options.replaceEmail) patch.email = incoming.email;
   else if (currentEmail !== incoming.email) conflicts.push({field: 'email', kept: currentEmail});
  }
  if (patch.firstName && patch.firstName === textOf(contact?.firstName)) delete patch.firstName;

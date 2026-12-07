@@ -93,7 +93,8 @@ const jobLabel=j=>({sent:'Sent to Yelp',queued:'Queued — waiting for Yelp',sen
  function scheduleCard(c){
  const s=c.schedule;if(!s||(!s.needed&&!s.booked&&!s.phase))return '';
  const a=s.appointment,when=a?.start?new Date(a.start).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}):'';
- const lines=[a?.id?`${a.purpose==='consultation'?'Consultation':'Drop-off'} · ${a.service||'Service'} · ${when} · Appointment ${a.id}`:'',s.detail||'',s.booked?'Confirmation is in this Yelp chat. GoHighLevel was not asked to text or email.':'',...(s.configuration||[]),...(s.mismatches||[])];
+ const kind={ 'contact-conflict':'Contact records conflict','missing-information':'Missing information','ambiguous-information':'Needs clarification','unavailable':'Requested time unavailable','ghl-error':'GoHighLevel error','yelp-delivery':'Yelp delivery was not confirmed','interpretation-failed':'Interpreter failed','booked':'Appointment id received','offering':'Time offered' }[s.diagnostics?.kind]||'';
+ const lines=[kind,a?.id?`${a.purpose==='consultation'?'Consultation':'Drop-off'} · ${a.service||'Service'} · ${when} · Appointment ${a.id}`:'',s.detail||'',s.booked?'Confirmation is in this Yelp chat. GoHighLevel was not asked to text or email.':'',...(s.configuration||[]),...(s.mismatches||[])];
  const failed=s.phase==='failed'||s.phase==='uncertain'?' failed':'';
  return '<section class="panel-card" id="scheduleCard"><h3>'+esc(s.booked?'Appointment booked':s.phase==='uncertain'?'Booking unconfirmed':s.phase==='failed'?'Scheduling failed':'Scheduling')+'</h3><p class="send-state'+failed+'">'+esc(lines.filter(Boolean).join(' '))+'</p></section>';
 }

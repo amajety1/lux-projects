@@ -1,13 +1,67 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createHash} from 'node:crypto';
 import {createWorkflow,BUSINESS,DUMMY} from '../lib/yelp-agent/workflow.mjs';
-import {ASK_BOTH} from '../lib/customer-contact.mjs';
 import {LOCATION} from '../lib/yelp-agent/ghl-client.mjs';
-import {ASK_SERVICE,SERVICES} from '../lib/scheduling.mjs';
+import {SERVICES,parsePreference} from '../lib/scheduling.mjs';
+function formAnswers(text){return [...String(text||'').matchAll(/Question:\s*([\s\S]*?)\s*Answer:\s*([\s\S]*?)(?=\s*Question:|$)/g)].map(match=>match[2].trim());}
+function mockInterpret(messages){
+ const body=JSON.parse(messages.at(-1).content);
+ const users=body.conversation.filter(message=>message.role==='user').map(message=>message.content);
+ const latest=users.at(-1)||'';
+ const corpus=users.join('\n');
+ const saved=body.saved||{};
+ const answers=formAnswers(corpus);
+ const out={scheduling:false,asksPrice:/\b(?:how much|price|cost|quote)\b|\$/i.test(latest)};
+ if(/^Question:/i.test(latest)&&/FLEXIBLE/i.test(latest))return out;
+ const asksVisit=/\b(?:come in|appointment|book|schedule|saturday|sunday|tomorrow|today)\b/i.test(latest);
+ const phone=latest.match(/(?:phone\s*:|my number is|call me at)\s*(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})/i);
+ const email=latest.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+ if(phone)out.phone={value:phone[1],whose:'customer',evidence:phone[0]};
+ if(email)out.email={value:email[0],whose:'customer',evidence:email[0]};
+ if(/rather not share my phone or email/i.test(latest))return {scheduling:true,phone:{refused:true,evidence:latest},email:{refused:true,evidence:latest}};
+ if(/^yes\b/i.test(latest.trim())&&saved.offers?.length)return {scheduling:true,selection:{accept:true,evidence:latest.trim()}};
+ if(!asksVisit&&!saved.service)return out;
+ out.scheduling=true;
+ const serviceText=[latest,answers.join('\n')].join('\n');
+ if(/window tint|\btint\b/i.test(latest))out.service={key:'tint',evidence:(latest.match(/window tint|\btint\b/i)||[])[0]||'tint'};
+ else if(/ceramic coating/i.test(serviceText))out.service={key:'ceramic',evidence:'Ceramic coating'};
+ else if(/\bwrap\b/i.test(latest))out.service={key:'vinyl',evidence:(latest.match(/\b[\w$]*\s*wrap\b/i)||['wrap'])[0]};
+ const preference=parsePreference(latest,new Date(body.now));
+ if(preference&&(preference.date||preference.minutes!=null)){
+  const hour=preference.minutes==null?'':`${String(Math.floor(preference.minutes/60)).padStart(2,'0')}:${String(preference.minutes%60).padStart(2,'0')}`;
+  out.preference={date:preference.date||'',time:hour,flexible:false,evidence:latest,changeOfMind:/actually|instead/i.test(latest)};
+ }
+ return out;
+}
+function mockScheduleReply(messages){
+ const body=JSON.parse(messages.at(-1).content);
+ const booking=body.toolResult||{};
+ const price=body.priceDraft||booking.priceDraft||'';
+ const withPrice=text=>[price,text].filter(Boolean).join('\n\n');
+ if(booking.appointmentId)return {reply:withPrice(`You're booked for a ${booking.service||'visit'} ${booking.purpose||'appointment'} as appointment ${booking.appointmentId}. That's the ${booking.purpose||'reserved'} time, not a promise the work will be finished that day.`)};
+ if(booking.type==='contact-conflict')return {reply:"That phone and email are on two different customer records, so I didn't combine them. Which record should I use for this visit?"};
+ if(booking.diagnostic?.kind==='ambiguous-information'&&booking.type==='need-contact')return {reply:'I want to make sure I save the right contact. Whose number is that?'};
+ if(booking.type==='need-service')return {reply:'Which service should I schedule: window tint, ceramic coating, detailing, ECU tuning, PPF, or vinyl?'};
+ if(booking.type==='need-time')return {reply:`What day and time works for the ${booking.purpose||'visit'}?`};
+ if(booking.type==='need-contact'){
+  if((booking.missing||[]).includes('phone')&&(booking.missing||[]).includes('email'))return {reply:"What's the best phone number and email for your appointment?"};
+  if((booking.missing||[]).includes('phone'))return {reply:"What's the best phone number for your appointment?"};
+  return {reply:"What's the best email for your appointment?"};
+ }
+ if(booking.type==='confirm-special')return {reply:'Do you want the $199 tint special, or regular window tint?'};
+ if(booking.type==='clarify-service')return {reply:'Do you want ceramic coating or window tint?'};
+ if(booking.type==='contact-declined')return {reply:'No problem. The shop will finish scheduling this.'};
+ if(booking.type==='offer'&&booking.exact)return {reply:withPrice(`${booking.offers[0].label} is open for a ${booking.service} ${booking.purpose}. Should I book that?`)};
+ if(booking.type==='offer')return {reply:withPrice(`That time isn't open. I can do ${booking.offers.map(offer=>offer.label).join('; ')}. Which works?`)};
+ if(booking.type==='no-opening')return {reply:"I don't have an opening in the next four weeks for that."};
+ if(booking.type==='calendar-unavailable'||booking.type==='failed')return {reply:"I couldn't book that time. A person at the shop will finish scheduling."};
+ if(booking.type==='uncertain')return {reply:"I couldn't confirm whether that time was saved on the calendar. A person will check it before anyone tries again."};
+ return {reply:withPrice(booking.diagnostic?.summary||'A person at the shop will check that.')};
+}
 const pricing='Approved retail source. '.repeat(8)+'Roof panel wrap is $400.';
 const candidate={action:'reply',reply:'A gloss-black roof wrap is typically about $400.',handoff:false,handoffReason:'',understood:{vehicle:'Civic',request:'roof wrap',scope:'roof',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'roof wrap'}]};
 const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUMER',text:'Gloss black roof wrap for a Civic?'};
  function setup({draft=candidate,audit=true,mode='test',complete,produce,now}={}){
- const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[],apiLog=[];let calls=0;
+ const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[],apiLog=[],prompts=[];let calls=0;
  const control={misses:0,replace:null};
  const api=async(path,method='GET',body)=>{
   apiLog.push({path,method});
@@ -39,12 +93,12 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
  };
  const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async listIncoming(lead){return [...values.entries()].filter(([k,v])=>String(k).startsWith('incoming:')&&v?.leadId===lead).map(([,v])=>structuredClone(v));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async completeDraft(k,v){const current=values.get(k);if(!current||current.phase!=='preparing')return false;values.set(k,structuredClone(v));return true;},async attention(lead){return queue.get(lead);},async saveAttention(lead,item){queue.set(lead,structuredClone(item));},async insertAttention(lead,item){if(!queue.has(lead))queue.set(lead,structuredClone(item));},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
- const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async()=>{calls++;return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{})});
- return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control};
+ const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async messages=>{calls++;const system=String(messages?.[0]?.content||'');prompts.push(system+'\n'+(messages.at(-1)?.content||''));if(system.includes('LUX_INTERPRET_V1')){if(control.interpret)return await control.interpret(messages);return JSON.stringify(mockInterpret(messages));}if(system.includes('LUX_SCHEDULE_REPLY_V1')){if(control.replyModel)return await control.replyModel(messages);return JSON.stringify(mockScheduleReply(messages));}return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{})});
+ return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control,prompts};
 }
 test('exact candidate -> single authorization -> confirmed receipt; retries never send twice',async()=>{
  const x=setup(),p=await x.w.prepare(event);assert.equal(p.action,'reply');const key=JSON.parse(p.plan_json).job_key;
- assert.equal((await x.w.prepare(event)).plan_json,p.plan_json);assert.equal(x.calls(),1);
+ assert.equal((await x.w.prepare(event)).plan_json,p.plan_json);assert.equal(x.calls(),2);
  const auths=await Promise.all([x.w.authorize(key),x.w.authorize(key)]);assert.equal(auths.filter(a=>a.action==='reply').length,1);
  await assert.rejects(x.w.finish({leadId:DUMMY,eventId:event.eventId,contactId:p.contact_id,reply:'changed',yelpSuccess:true}));
  const receipt={leadId:DUMMY,eventId:event.eventId,contactId:p.contact_id,reply:candidate.reply,yelpSuccess:true};
@@ -70,20 +124,20 @@ test('a person claiming the queued draft before dispatch prevents the send',asyn
 });
 test('a review flag does not block inference, and an explicit pause does',async()=>{
  const x=setup();x.queue.set(DUMMY,{status:'open',automationEligible:false,reason:'Needs review',history:[{action:'flagged',account:'automation'}],revision:2});
- assert.equal((await x.w.prepare(event)).action,'reply');assert.equal(x.calls(),1);
+ assert.equal((await x.w.prepare(event)).action,'reply');assert.equal(x.calls(),2);
  const paused=setup();paused.queue.set(DUMMY,{status:'open',botPaused:true,history:[{action:'pause-bot',account:'Serkan'}],revision:1});
  assert.equal((await paused.w.prepare(event)).action,'stop');assert.equal(paused.calls(),0);
  assert.equal(paused.snapshots.at(-1).messages.at(-1).content,event.text);
 });
 test('passive inbox notification permits automatic reply; a later note does not pause it',async()=>{
  const x=setup();x.queue.set(DUMMY,{status:'open',automationEligible:true,owner:'',draft:'',history:[{action:'flagged',account:'yelp-sync'}]});
- const p=await x.w.prepare(event);assert.equal(p.action,'reply');assert.equal(x.calls(),1);
+ const p=await x.w.prepare(event);assert.equal(p.action,'reply');assert.equal(x.calls(),2);
  x.queue.get(DUMMY).history.push({action:'note',account:'Serkan'});
  const key=JSON.parse(p.plan_json).job_key;
  assert.equal((await x.w.authorize(key)).action,'reply');
  await x.w.finish({leadId:DUMMY,eventId:event.eventId,contactId:p.contact_id,reply:candidate.reply,yelpSuccess:true});
  x.queue.get(DUMMY).botPaused=true;x.queue.get(DUMMY).history.push({action:'pause-bot',account:'Serkan'});
- assert.equal((await x.w.prepare({...event,eventId:'while-paused'})).action,'stop');assert.equal(x.calls(),1);
+ assert.equal((await x.w.prepare({...event,eventId:'while-paused'})).action,'stop');assert.equal(x.calls(),2);
 });
 test('only an explicit pause blocks automation; manual holds and review flags do not',async()=>{
  const {attentionBlocksAutomation,isExplicitPause,releaseAccidentalHold}=await import('../lib/yelp-agent/attention-gate.mjs');
@@ -146,7 +200,7 @@ test('durably accepted newer message blocks send even if its contact lookup or q
 test('the notes answer is the reply that can be authorized',async()=>{
  const reply='Full car PUREMAX Carbon tint is $250.';
  const x=setup({produce:async()=>({status:'awaiting_human_review',candidate:{action:'reply',reply,handoff:false,handoffReason:'',understood:{},evidence:[]},attempts:[{review:{pass:true,failures:[]}}]})});
- const p=await x.w.prepare(event);assert.equal(JSON.parse(p.plan_json).reply,reply);assert.equal(x.calls(),0);
+ const p=await x.w.prepare(event);assert.equal(JSON.parse(p.plan_json).reply,reply);assert.equal(x.calls(),1);
  assert.equal((await x.w.authorize(JSON.parse(p.plan_json).job_key)).reply,reply);
 });
 test('stored contact authorizes and finishes when tag search cannot see it yet',async()=>{
@@ -321,16 +375,20 @@ test('a manually corrected name is preserved and a conflicting phone is not merg
  const conflict=setup();
  conflict.contacts.push({id:'other',firstName:'Pat',lastName:'Lee',phone:'+17035550100',email:'',locationId:LOCATION,tags:['lux-yelp-someone-else']});
  await conflict.w.prepare({...event,customerPhone:'703-555-0100'});
- assert.equal(conflict.contacts.length,2);
- assert.equal(conflict.contacts[1].phone,undefined);
+ assert.equal(conflict.contacts.length,1);
+ assert.equal(conflict.contacts[0].id,'other');
  assert.equal(conflict.contacts[0].phone,'+17035550100');
+ assert.equal(conflict.contacts[0].firstName,'Pat');
+ assert.ok(conflict.contacts[0].tags.includes(leadTag));
 });
 test('appointment collection asks for the service before contact details and never confirms a booking',async()=>{
  const ask=setup();
  const both=await ask.w.prepare({...event,eventId:'appt-both',text:'Can I come in Saturday at 10am?'});
  assert.equal(both.action,'reply');
- assert.equal(JSON.parse(both.plan_json).reply,ASK_SERVICE);
- assert.equal(ask.calls(),0);
+ assert.match(JSON.parse(both.plan_json).reply,/Which service should I schedule/);
+ assert.equal(ask.calls(),2);
+ assert.ok(ask.prompts.some(prompt=>prompt.includes('LUX_INTERPRET_V1')));
+ assert.ok(ask.prompts.some(prompt=>prompt.includes('LUX_SCHEDULE_REPLY_V1')));
  assert.equal(ask.snapshots.at(-1).status,'Needs to schedule');
  assert.equal(ask.snapshots.at(-1).schedule.booked,false);
  assert.equal(ask.control.posts||0,0);
@@ -338,19 +396,19 @@ test('appointment collection asks for the service before contact details and nev
  assert.equal(job.obligation,'customer');
  const one=setup();
  const emailOnly=await one.w.prepare({...event,eventId:'appt-email',text:'I want an appointment. Call me at 703-555-0100.'});
- assert.equal(JSON.parse(emailOnly.plan_json).reply,ASK_SERVICE);
+ assert.match(JSON.parse(emailOnly.plan_json).reply,/Which service should I schedule/);
  assert.equal(one.contacts[0].phone,'+17035550100');
  assert.equal(one.control.posts||0,0);
  const ready=setup();
  const checked=await ready.w.prepare({...event,eventId:'appt-ready',text:'Please schedule Saturday. My number is 703-555-0100 and my email is jeff@example.com.'});
- assert.equal(JSON.parse(checked.plan_json).reply,ASK_SERVICE);
+ assert.match(JSON.parse(checked.plan_json).reply,/Which service should I schedule/);
  assert.equal((await ready.store.get(JSON.parse(checked.plan_json).job_key)).obligation,'customer');
  assert.equal(ready.snapshots.at(-1).schedule.booked,false);
- assert.equal(ready.calls(),0);
+ assert.equal(ready.calls(),2);
  const refused=setup();
  await refused.w.prepare({...event,eventId:'appt-ask',text:'Can I book Saturday?'});
  const declined=await refused.w.prepare({...event,eventId:'appt-no',text:"I'd rather not share my phone or email."});
- assert.equal(JSON.parse(declined.plan_json).reply,ASK_SERVICE);
+ assert.match(JSON.parse(declined.plan_json).reply,/Which service should I schedule/);
  assert.equal(refused.contacts[0].phone,undefined);
  assert.equal(refused.contacts[0].email,undefined);
  assert.match(refused.snapshots.at(-1).schedule.detail,/declined/);
@@ -361,11 +419,11 @@ test('a ceramic intake form is priced instead of a scheduling acknowledgment',as
  const p=await x.w.prepare({...event,eventId:'leslie-form',text:form});
  assert.equal(p.action,'reply');
  assert.equal(JSON.parse(p.plan_json).reply,candidate.reply);
- assert.equal(x.calls(),1);
+ assert.equal(x.calls(),2);
  assert.doesNotMatch(JSON.parse(p.plan_json).reply,/Let me check that for you/);
  const visit=await x.w.prepare({...event,eventId:'visit-question',text:'Can I come in tomorrow afternoon?'});
- assert.equal(JSON.parse(visit.plan_json).reply,ASK_BOTH);
- assert.equal(x.calls(),1);
+ assert.match(JSON.parse(visit.plan_json).reply,/phone number and email/i);
+ assert.equal(x.calls(),4);
  assert.equal(visit.action,'reply');
  assert.equal(JSON.parse(visit.plan_json).reply.includes('booked'),false);
 });
@@ -374,7 +432,9 @@ test('a chosen tint time is booked once, and a duplicate event does not create a
  const x=setup({now:()=>clock});
  const offer=await x.w.prepare({...event,eventId:'tint-ask',text:'I need window tint on Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
  assert.match(JSON.parse(offer.plan_json).reply,/Should I book that/);
- assert.equal(x.calls(),0);
+ assert.equal(x.calls(),2);
+ assert.ok(x.prompts.some(prompt=>prompt.includes('LUX_INTERPRET_V1')&&prompt.includes('window tint')));
+ assert.ok(x.prompts.some(prompt=>prompt.includes('LUX_SCHEDULE_REPLY_V1')));
  assert.equal(x.control.posts||0,0);
  const booked=await x.w.prepare({...event,eventId:'tint-yes',text:'Yes, book that.'});
  const reply=JSON.parse(booked.plan_json).reply;
@@ -403,6 +463,7 @@ test('an unavailable time offers alternatives and a failed or uncertain write is
  missed.control.appointmentMode='timeout';
  const uncertain=await missed.w.prepare({...event,eventId:'tint-yes',text:'Yes.'});
  assert.match(JSON.parse(uncertain.plan_json).reply,/couldn't confirm/);
+ assert.doesNotMatch(JSON.parse(uncertain.plan_json).reply,/you're booked/i);
  assert.equal(missed.snapshots.at(-1).status,'Booking unconfirmed');
  assert.equal(missed.snapshots.at(-1).schedule.booked,false);
  assert.equal(missed.control.posts,2);
@@ -425,14 +486,123 @@ test('a wrap visit is a vinyl consultation and a price question is still priced'
  const clock='2026-12-09T15:00:00.000Z';
  const priced=setup({now:()=>clock});
  await priced.w.prepare({...event,eventId:'price-only',text:'How much is a roof wrap?'});
- assert.equal(priced.calls(),1);
+ assert.equal(priced.calls(),2);
  assert.equal(priced.control.posts||0,0);
  const visit=setup({now:()=>clock});
  const offer=await visit.w.prepare({...event,eventId:'wrap-visit',text:'How much is a roof wrap, and can I come in Saturday at 10am? My number is 703-555-0100 and my email is jeff@example.com.'});
  const reply=JSON.parse(offer.plan_json).reply;
- assert.equal(visit.calls(),1);
+ assert.equal(visit.calls(),3);
+ assert.ok(visit.prompts.some(prompt=>prompt.includes('LUX_INTERPRET_V1')));
+ assert.ok(visit.prompts.some(prompt=>prompt.includes('LUX_SCHEDULE_REPLY_V1')));
  assert.match(reply,/\$400/);
  assert.match(reply,/consultation/);
  assert.equal(visit.control.posts||0,0);
  assert.equal(visit.control.appointments,undefined);
+});
+test('the labeled phone and email are kept, including when a link repeats the number',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const exact='phone: 4044572790\nemail: aniketmaj21@gmail.com';
+ const linked='phone: 4044572790\n4044572790\nemail: aniketmaj21@gmail.com';
+ for(const text of [exact,linked]){
+  const x=setup({now:()=>clock});
+  const asked=await x.w.prepare({...event,eventId:'tint-ask',text:'I need window tint on Saturday at 10am'});
+  assert.match(JSON.parse(asked.plan_json).reply,/phone number and email/i);
+  assert.equal(x.contacts[0].phone,undefined);
+  const details=await x.w.prepare({...event,eventId:'details',text});
+  const reply=JSON.parse(details.plan_json).reply;
+  assert.equal(x.contacts[0].phone,'+14044572790');
+  assert.equal(x.contacts[0].email,'aniketmaj21@gmail.com');
+  assert.match(reply,/Should I book that/);
+  assert.doesNotMatch(reply,/phone number for your appointment/i);
+  assert.equal(x.control.posts||0,0);
+  assert.ok(x.prompts.some(prompt=>prompt.includes('LUX_INTERPRET_V1')&&prompt.includes('4044572790')));
+  assert.ok(x.prompts.some(prompt=>prompt.includes('LUX_SCHEDULE_REPLY_V1')));
+ }
+});
+test('separate messages, a correction, and a third-party number stay distinct',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const split=setup({now:()=>clock});
+ await split.w.prepare({...event,eventId:'tint',text:'I need window tint on Saturday at 10am'});
+ await split.w.prepare({...event,eventId:'phone',text:'phone: (404) 457-2790'});
+ const emailed=await split.w.prepare({...event,eventId:'mail',text:'email: aniketmaj21@gmail.com'});
+ assert.equal(split.contacts[0].phone,'+14044572790');
+ assert.equal(split.contacts[0].email,'aniketmaj21@gmail.com');
+ assert.doesNotMatch(JSON.parse(emailed.plan_json).reply,/phone number/i);
+ assert.match(JSON.parse(emailed.plan_json).reply,/Should I book that/);
+ const corrected=setup({now:()=>clock});
+ corrected.control.interpret=async messages=>{
+  const body=JSON.parse(messages.at(-1).content);
+  const latest=body.conversation.filter(message=>message.role==='user').at(-1).content;
+  if(latest.includes('4044572790'))return JSON.stringify({scheduling:true,phone:{value:'4044572790',whose:'customer',evidence:'4044572790',correction:true},service:{key:'tint',evidence:'window tint'},preference:{date:'2026-12-12',time:'10:00',evidence:'Saturday at 10am'}});
+  return JSON.stringify(mockInterpret(messages));
+ };
+ await corrected.w.prepare({...event,eventId:'first',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ const changed=await corrected.w.prepare({...event,eventId:'second',text:'Actually use 4044572790 instead. Window tint Saturday at 10am.'});
+ assert.equal(corrected.contacts[0].phone,'+14044572790');
+ assert.match(JSON.parse(changed.plan_json).reply,/Should I book that|10:00/);
+ const other=setup({now:()=>clock});
+ other.control.interpret=async()=>JSON.stringify({scheduling:true,phone:{value:'4044572790',whose:'other',evidence:"my wife's number is 4044572790"},service:{key:'tint',evidence:'window tint'},preference:{date:'2026-12-12',time:'10:00',evidence:'Saturday at 10am'}});
+ const reply=JSON.parse((await other.w.prepare({...event,eventId:'wife',text:"Window tint Saturday at 10am. my wife's number is 4044572790"})).plan_json).reply;
+ assert.equal(other.contacts[0].phone,undefined);
+ assert.match(reply,/Whose number/i);
+ assert.equal(other.snapshots.at(-1).schedule.diagnostics.kind,'ambiguous-information');
+ assert.equal(other.control.posts||0,0);
+});
+test('an existing contact is reused, and phone and email on different people are not merged',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const {createHash}=await import('node:crypto');
+ const leadTag='lux-yelp-'+createHash('sha256').update(DUMMY).digest('hex').slice(0,24);
+ const reuse=setup({now:()=>clock});
+ reuse.contacts.push({id:'known',firstName:'Aniket',lastName:'M',phone:'+14044572790',email:'aniketmaj21@gmail.com',dnd:true,locationId:LOCATION,tags:['lux-yelp-other-lead']});
+ const offered=await reuse.w.prepare({...event,eventId:'known',text:'Window tint Saturday at 10am.\nphone: 4044572790\nemail: aniketmaj21@gmail.com'});
+ assert.equal(reuse.contacts.length,1);
+ assert.equal(reuse.contacts[0].id,'known');
+ assert.equal(reuse.contacts[0].dnd,true);
+ assert.ok(reuse.contacts[0].tags.includes(leadTag));
+ assert.ok(reuse.contacts[0].tags.includes('lux-yelp-other-lead'));
+ assert.match(JSON.parse(offered.plan_json).reply,/Should I book that/);
+ assert.doesNotMatch(JSON.parse(offered.plan_json).reply,/phone number for your appointment/i);
+ const clash=setup({now:()=>clock});
+ clash.contacts.push({id:'phone-person',firstName:'Pat',phone:'+14044572790',email:'pat@example.com',dnd:true,locationId:LOCATION,tags:['keep-me']});
+ clash.contacts.push({id:'email-person',firstName:'Sam',phone:'+17035550199',email:'aniketmaj21@gmail.com',locationId:LOCATION,tags:['keep-me-too']});
+ const conflicted=await clash.w.prepare({...event,eventId:'clash',text:'Window tint Saturday at 10am.\nphone: 4044572790\nemail: aniketmaj21@gmail.com'});
+ assert.equal(clash.contacts.length,3);
+ assert.equal(clash.contacts[0].phone,'+14044572790');
+ assert.equal(clash.contacts[0].email,'pat@example.com');
+ assert.equal(clash.contacts[0].dnd,true);
+ assert.equal(clash.contacts[1].email,'aniketmaj21@gmail.com');
+ assert.equal(clash.contacts[2].phone,undefined);
+ assert.equal(clash.contacts[2].email,undefined);
+ assert.equal(clash.snapshots.at(-1).schedule.diagnostics.kind,'contact-conflict');
+ assert.match(clash.snapshots.at(-1).schedule.detail,/different GoHighLevel contacts/);
+ assert.doesNotMatch(JSON.parse(conflicted.plan_json).reply,/phone number for your appointment/i);
+ assert.match(JSON.parse(conflicted.plan_json).reply,/different customer records/i);
+ assert.equal(clash.control.posts||0,0);
+});
+test('a repeated event does not book twice, and a changed day is not the old slot',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const x=setup({now:()=>clock});
+ await x.w.prepare({...event,eventId:'tint',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ await x.w.prepare({...event,eventId:'yes',text:'Yes, book that.'});
+ await x.w.prepare({...event,eventId:'yes',text:'Yes, book that.'});
+ assert.equal(x.control.posts,1);
+ const moved=setup({now:()=>clock});
+ moved.control.interpret=async messages=>{
+  const latest=JSON.parse(messages.at(-1).content).conversation.filter(message=>message.role==='user').at(-1).content;
+  if(/Sunday/.test(latest))return JSON.stringify({scheduling:true,preference:{date:'2026-12-13',time:'11:00',evidence:'Sunday at 11',changeOfMind:true},service:{key:'tint',evidence:'Window tint'}});
+  return JSON.stringify(mockInterpret(messages));
+ };
+ await moved.w.prepare({...event,eventId:'tint',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ const changed=await moved.w.prepare({...event,eventId:'sunday',text:'Actually Sunday at 11 works better. Window tint.'});
+ assert.equal(moved.control.posts||0,0);
+ assert.match(JSON.parse(changed.plan_json).reply,/isn't open/);
+ assert.equal(moved.snapshots.at(-1).schedule.booked,false);
+ assert.doesNotMatch(JSON.parse(changed.plan_json).reply,/you're booked/i);
+});
+test('a busy contact link does not create a duplicate contact',async()=>{
+ const x=setup();
+ const owner='contact-link:held';
+ assert.equal(await x.store.acquire('contact-link:'+event.leadId,owner),true);
+ await assert.rejects(x.w.prepare(event),/held for internal review/);
+ assert.equal(x.contacts.length,0);
 });

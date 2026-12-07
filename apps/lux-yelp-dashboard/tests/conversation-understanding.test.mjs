@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {applyUnderstanding, replyGuard} from '../lib/conversation-understanding.mjs';
+import {readPhoneCandidates} from '../lib/customer-contact.mjs';
+
+const screenshot = 'phone: 4044572790\nemail: aniketmaj21@gmail.com';
+
+test('the old reader rejects a labeled phone unless asked, including when the saved flag has the wrong name', () => {
+ assert.equal(readPhoneCandidates(screenshot, {asked: false}).ambiguous, true);
+ assert.equal(readPhoneCandidates(screenshot, {asked: false}).phone, '');
+ assert.equal(readPhoneCandidates(screenshot, {asked: undefined}).phone, '');
+ assert.equal(readPhoneCandidates('phone: 4044572790\n4044572790\nemail: aniketmaj21@gmail.com', {asked: true}).phone, '');
+});
+
+test('a labeled phone and email are accepted from model JSON without an asked flag', () => {
+ const result = applyUnderstanding({
+  scheduling: true,
+  phone: {value: '4044572790', whose: 'customer', evidence: 'phone: 4044572790'},
+  email: {value: 'aniketmaj21@gmail.com', whose: 'customer', evidence: 'email: aniketmaj21@gmail.com'},
+ }, {messages: [{role: 'user', content: screenshot}]});
+ assert.equal(result.verified.phone, '+14044572790');
+ assert.equal(result.verified.email, 'aniketmaj21@gmail.com');
+ assert.equal(result.diagnostics.kind || '', '');
+});
+
+test('phone formats normalize, and years, shop numbers, prices, and times do not become phones', () => {
+ for (const value of ['(404) 457-2790', '404-457-2790', '+1 404 457 2790']) {
+  const evidence = `phone: ${value}`;
+  const result = applyUnderstanding({phone: {value, whose: 'customer', evidence}}, {messages: [{role: 'user', content: evidence}]});
+  assert.equal(result.verified.phone, '+14044572790');
+ }
+ for (const [value, evidence] of [['2026', '2026 palisade'], ['571-417-5722', 'Call 571-417-5722'], ['400', 'It is $400'], ['10:00', 'Saturday at 10:00']]) {
+  const result = applyUnderstanding({phone: {value, whose: 'customer', evidence}}, {messages: [{role: 'user', content: evidence}]});
+  assert.equal(result.verified.phone, '');
+ }
+});
+
+test('invented evidence, another person, and an unclear owner do not get saved', () => {
+ const invented = applyUnderstanding({phone: {value: '4044572790', whose: 'customer', evidence: 'not in the message'}}, {messages: [{role: 'user', content: screenshot}]});
+ assert.equal(invented.verified.phone, '');
+ const other = applyUnderstanding({phone: {value: '4044572790', whose: 'other', evidence: "my wife's number is 4044572790"}}, {messages: [{role: 'user', content: "my wife's number is 4044572790"}]});
+ assert.equal(other.verified.phone, '');
+ assert.equal(other.diagnostics.kind, 'ambiguous-information');
+ const unknown = applyUnderstanding({phone: {value: '4044572790', whose: 'unknown', evidence: '4044572790'}}, {messages: [{role: 'user', content: '4044572790'}]});
+ assert.equal(unknown.verified.phone, '');
+});
+
+test('a correction replaces the saved phone, and a refusal is kept until a new number is supplied', () => {
+ const corrected = applyUnderstanding({phone: {value: '4044572790', whose: 'customer', evidence: 'use 4044572790', correction: true}}, {messages: [{role: 'user', content: 'use 4044572790 instead'}], verified: {phone: '+17035550100', email: 'a@b.co', phoneRefused: false, emailRefused: false, offers: []}});
+ assert.equal(corrected.verified.phone, '+14044572790');
+ assert.equal(corrected.phoneCorrected, true);
+ const refused = applyUnderstanding({phone: {refused: true, evidence: 'rather not share my phone'}}, {messages: [{role: 'user', content: 'I would rather not share my phone'}], verified: {phone: '+17035550100', phoneRefused: false, offers: []}});
+ assert.equal(refused.verified.phone, '');
+ assert.equal(refused.verified.phoneRefused, true);
+ const kept = applyUnderstanding({scheduling: false}, {messages: [{role: 'user', content: 'thanks'}], verified: {phoneRefused: true, phone: '', offers: []}});
+ assert.equal(kept.verified.phoneRefused, true);
+});
+
+test('a surname initial is not expanded, and a later time replaces the saved preference', () => {
+ const name = applyUnderstanding({name: {display: 'Jeff Dale', evidence: 'Jeff D.', correction: true}}, {messages: [{role: 'user', content: 'Jeff D.'}]});
+ assert.equal(name.verified.name.display || '', '');
+ const kept = applyUnderstanding({name: {display: 'Jeff D.', evidence: 'Jeff D.'}}, {messages: [{role: 'user', content: 'Jeff D.'}]});
+ assert.equal(kept.verified.name.lastName, 'D.');
+ const moved = applyUnderstanding({scheduling: true, preference: {date: '2026-12-13', time: '11:00', evidence: 'Sunday at 11', changeOfMind: true}}, {messages: [{role: 'user', content: 'Actually Sunday at 11 works better.'}], verified: {preference: {date: '2026-12-12', minutes: 600, flexible: false}, offers: [{start: 'old'}]}});
+ assert.equal(moved.verified.preference.date, '2026-12-13');
+ assert.equal(moved.verified.preference.minutes, 11 * 60);
+ assert.deepEqual(moved.verified.offers, []);
+});
+
+test('a reply cannot claim a booking or a notification without the tool result', () => {
+ assert.equal(replyGuard('Should I book that?', {}), '');
+ assert.match(replyGuard("You're booked for Saturday.", {}), /appointment id/);
+ assert.equal(replyGuard("You're booked for Saturday.", {appointmentId: 'appt-1'}), '');
+ assert.match(replyGuard('I sent you a confirmation text.', {appointmentId: 'appt-1'}), /text or email/);
+});

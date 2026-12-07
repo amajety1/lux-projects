@@ -4,9 +4,11 @@ import {LOCATION,OWNER} from './ghl-client.mjs';
 import {isExplicitPause,releaseAccidentalHold} from './attention-gate.mjs';
 import {blocksAuthorization,foldOlderEvents,isNewerThan} from './turn-order.mjs';
 import {obligationFor} from '../yelp-follow-up.mjs';
-import {appointmentDraft, contactPatch, createContactBody, extractVerifiedContact, formatEmail, formatPhone, isPlaceholderContact, planAppointment, relayEmail} from '../customer-contact.mjs';
-import {bookingResult, planVisit} from '../scheduling.mjs';
+import {asksPrice, contactPatch, createContactBody, extractVerifiedContact, formatEmail, formatPhone, isPlaceholderContact, relayEmail} from '../customer-contact.mjs';
 import {commitBooking, loadLiveSchedule} from '../ghl-booking.mjs';
+import {linkDecision} from '../contact-link.mjs';
+import {migrateVerified} from '../conversation-understanding.mjs';
+import {handleCustomerTurn} from './customer-turn.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -56,54 +58,65 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   }
   throw last;
  }
- async function searchContacts(filters){
-  const data=await api('/contacts/search','POST',{locationId:LOCATION,page:1,pageLimit:2,filters});
+ async function searchContacts(filters,pageLimit=5){
+  const data=await api('/contacts/search','POST',{locationId:LOCATION,page:1,pageLimit,filters});
   return data.contacts||[];
  }
- async function conflictingIdentity(lead,field,value){
-  if(!value)return false;
-  try{return (await searchContacts([{field,operator:'eq',value}])).some(item=>!(item.tags||[]).includes(tag(lead)));}
-  catch{return false;}
+ function leadTags(lead){return [tag(lead),'lux-yelp-ai',...(String(lead).length<=80?['lux-yelp-id-'+lead]:[]),...(lead===DUMMY?['lux-yelp-dummy-test']:[])];}
+ async function ensureLeadTag(c,lead){
+  const missing=leadTags(lead).filter(item=>!(c.tags||[]).includes(item));
+  if(!missing.length)return c;
+  await api(`/contacts/${encodeURIComponent(c.id)}/tags`,'POST',{tags:missing});
+  c.tags=[...(c.tags||[]),...missing];
+  return c;
  }
- async function getContact(lead,profile){
-  const found=await searchContacts([{field:'tags',operator:'eq',value:tag(lead)}]);
-  if(found.length>1)throw Error('Ambiguous lead contact');
-  let c=found[0];
-  if(!c){
-   const conflicts=[];
-   if(await conflictingIdentity(lead,'phone',profile.phone))conflicts.push({field:'phone'});
-   if(await conflictingIdentity(lead,'email',profile.email))conflicts.push({field:'email'});
-   const tags=[tag(lead),'lux-yelp-ai',...(String(lead).length<=80?['lux-yelp-id-'+lead]:[]),...(lead===DUMMY?['lux-yelp-dummy-test']:[])];
-   c=(await api('/contacts/','POST',createContactBody({leadId:lead,locationId:LOCATION,tags,profile:{...profile,conflicts}}))).contact;
-   c.identityConflicts=conflicts;
-  }
-  return validateContact(c,lead);
+ async function createShell(lead,displayName){
+  const created=(await api('/contacts/','POST',createContactBody({leadId:lead,locationId:LOCATION,tags:leadTags(lead),profile:{displayName:displayName?.display?displayName:{display:'',firstName:'',lastName:''},phone:'',email:'',conflicts:[]}}))).contact;
+  return validateContact(created,lead);
  }
- async function updateContact(c,lead,profile){
-  const conflicts=[];
-  if(profile.phone&&formatPhone(c.phone)!==profile.phone&&await conflictingIdentity(lead,'phone',profile.phone))conflicts.push({field:'phone'});
-  if(profile.email&&(formatEmail(c.email)||relayEmail(c.email))!==profile.email&&await conflictingIdentity(lead,'email',profile.email))conflicts.push({field:'email'});
-  const decision=contactPatch(c,{displayName:profile.displayName,phone:conflicts.some(item=>item.field==='phone')?'':profile.phone,email:conflicts.some(item=>item.field==='email')?'':profile.email},lead);
-  if(Object.keys(decision.patch).length){
-   try{const updated=await api('/contacts/'+encodeURIComponent(c.id),'PUT',decision.patch);Object.assign(c,updated?.contact||decision.patch);}
-   catch(error){console.error('contact update',error instanceof Error?error.message:'failed');}
-  }
-  c.identityConflicts=[...(c.identityConflicts||[]),...conflicts,...decision.conflicts];
-  return decision;
+ async function linkConversationContact(lead,request){
+  const phone=request.verified?.phone||'',email=request.verified?.email||'';
+  const owner='contact-link:'+randomUUID(),keys=['contact-link:'+lead,phone&&'contact-link:phone:'+phone,email&&'contact-link:email:'+email].filter(Boolean),held=[];
+  for(const key of keys){if(!await store.acquire(key,owner)){for(const item of held)await store.release(item,owner);const error=Error('Contact linking is already in progress.');error.retryable=true;throw error;}held.push(key);}
+  try{
+   const found=await searchContacts([{field:'tags',operator:'eq',value:tag(lead)}]);
+   if(found.length>1)throw Error('Ambiguous lead contact');
+   const phoneHits=phone?await searchContacts([{field:'phone',operator:'eq',value:phone}]):[];
+   const emailHits=email?await searchContacts([{field:'email',operator:'eq',value:email}]):[];
+   const current=found[0]||null;
+   const placeholder=!!(current&&!formatPhone(current.phone)&&!formatEmail(current.email)&&!relayEmail(current.email));
+   const decision=linkDecision({tagged:current?[current]:[],phoneHits,emailHits,placeholder});
+   const blocked=decision.action==='conflict'||decision.action==='conflict-create';
+   const displayName=request.displayName?.display?request.displayName:{display:'',firstName:'',lastName:''};
+   if(decision.action==='create'||decision.action==='conflict-create'){
+    const created=(await api('/contacts/','POST',createContactBody({leadId:lead,locationId:LOCATION,tags:leadTags(lead),profile:{displayName,phone:blocked?'':phone,email:blocked?'':email,conflicts:blocked?[{field:'phone'},{field:'email'}]:[]}}))).contact;
+    created.identityConflicts=blocked?[{field:'contact',reason:decision.reason,phoneContactId:decision.phoneContactId||'',emailContactId:decision.emailContactId||''}]:[];
+    return {contact:validateContact(created,lead),conflict:blocked?decision:null};
+   }
+   const chosen=[...found,...phoneHits,...emailHits].find(item=>item.id===decision.contactId)||current;
+   if(!chosen?.id)throw Error('Lead contact not found yet');
+   const contact=await ensureLeadTag(chosen,lead);
+   if(decision.action==='adopt'&&decision.previousId&&decision.previousId!==contact.id){try{await api(`/contacts/${encodeURIComponent(decision.previousId)}/tags`,'DELETE',{tags:[tag(lead)]});}catch{/* a remaining second tag is reported on the next turn */}}
+   const patch=contactPatch(contact,{displayName,phone:blocked?'':phone,email:blocked?'':email},lead,{replacePhone:!!(request.replacePhone&&formatPhone(contact.phone)&&formatPhone(contact.phone)===request.previousPhone),replaceEmail:!!(request.replaceEmail&&(formatEmail(contact.email)||relayEmail(contact.email))===request.previousEmail)});
+   if(Object.keys(patch.patch).length){const updated=await api('/contacts/'+encodeURIComponent(contact.id),'PUT',patch.patch);Object.assign(contact,updated?.contact||patch.patch);}
+   contact.identityConflicts=[...(blocked?[{field:'contact',reason:decision.reason,phoneContactId:decision.phoneContactId||'',emailContactId:decision.emailContactId||'',otherContactId:decision.otherId||''}]:[]),...patch.conflicts.map(item=>({field:item.field}))];
+   return {contact:validateContact(contact,lead),conflict:blocked?decision:null};
+  }finally{for(const key of held)await store.release(key,owner);}
  }
- function rememberIdentity(s,c,seen){
+ function rememberIdentity(s,c){
   const placeholder=isPlaceholderContact(c,s.leadId||'');
   s.yelpLeadId=s.leadId;
-  s.identity={display:(!placeholder&&textName(c))||seen?.displayName?.display||s.identity?.display||'',firstName:(!placeholder&&textOf(c.firstName))||seen?.displayName?.firstName||s.identity?.firstName||'',lastName:placeholder?(seen?.displayName?.lastName||''):textOf(c.lastName),phone:formatPhone(c.phone)||s.identity?.phone||'',email:formatEmail(c.email)||relayEmail(c.email)||s.identity?.email||''};
+  s.identity={display:(!placeholder&&textName(c))||s.verified?.name?.display||s.identity?.display||'',firstName:(!placeholder&&textOf(c.firstName))||s.verified?.name?.firstName||s.identity?.firstName||'',lastName:placeholder?(s.verified?.name?.lastName||''):textOf(c.lastName),phone:formatPhone(c.phone)||s.verified?.phone||s.identity?.phone||'',email:formatEmail(c.email)||relayEmail(c.email)||s.verified?.email||s.identity?.email||''};
   s.identityConflicts=c.identityConflicts||[];
  }
  function textName(c){return [c.firstName,c.lastName].filter(Boolean).join(' ');}
  function textOf(value){return typeof value==='string'?value.trim():'';}
  async function readState(c,lead){
   const notes=(await api(`/contacts/${c.id}/notes`)).notes||[];
-  const states=notes.map(n=>{const m=(n.bodyText||n.body||'').match(/LUX_YELP_STATE_V1:([A-Za-z0-9+/=]+)/);return m?JSON.parse(Buffer.from(m[1],'base64').toString()):null;}).filter(Boolean).sort((a,b)=>b.revision-a.revision);
+  const states=notes.map(n=>{const m=(n.bodyText||n.body||'').match(/LUX_YELP_STATE_V1:([A-Za-z0-9+/=]+)/);return m?JSON.parse(Buffer.from(m[1],'base64').toString()):null;}).filter(item=>item&&item.leadId===lead).sort((a,b)=>b.revision-a.revision);
   const s=states[0]||{revision:0,leadId:lead,messages:[],processedEventIds:[]};
-  if(s.leadId!==lead||!Array.isArray(s.messages)||!Array.isArray(s.processedEventIds))throw Error('Lead state mismatch');
+  if(!Array.isArray(s.messages)||!Array.isArray(s.processedEventIds))throw Error('Lead state mismatch');
+  s.verified=migrateVerified(s);
   if(c.tags.includes('lux-yelp-stop'))s.stopped=true;
   // The pause tag is the durable explicit stop. A stored humanOwned flag or
   // lux-yelp-human tag is an old manual-reply hold and does not survive this read.
@@ -149,7 +162,10 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   const j={key,leadId:e.leadId,eventId:e.eventId,phase:'preparing',created:receivedAt,eventAt:eventAt||null,receivedAt,version:VERSION,fingerprint:source};let c,s;
   try{
    const opened=extractVerifiedContact({event:e,messages:[]});
-   c=await getContact(e.leadId,{displayName:opened.displayName,phone:opened.phone,email:opened.email});j.contactId=c.id;s=await readState(c,e.leadId);
+   const eventFacts={displayName:opened.displayName,phone:opened.phoneSource==='yelp-relay'?'':opened.phone,email:opened.emailSource==='yelp-relay'?'':opened.email};
+   const tagged=await searchContacts([{field:'tags',operator:'eq',value:tag(e.leadId)}]);
+   if(tagged.length>1)throw Error('Ambiguous lead contact');
+   c=tagged[0]||null;s=c?await readState(c,e.leadId):{revision:0,leadId:e.leadId,messages:[],processedEventIds:[],verified:migrateVerified(null)};if(c)j.contactId=c.id;
    if(s.processedEventIds.includes(e.eventId)){
     j.phase='suppressed';await store.set(key,j);await store.release(lock,key);return response(j);
    }
@@ -157,9 +173,8 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:eventAt||receivedAt});
    const incoming=await listIncoming(e.leadId);
    if(incoming.some(ev=>isNewerThan(ev,current,s.messages))){
-    const seen=extractVerifiedContact({event:e,messages:s.messages,asked:s.contact||{}});
-    await updateContact(c,e.leadId,{displayName:seen.displayName,phone:seen.phone,email:seen.email});
-    rememberIdentity(s,c,seen);
+    if(!c){c=await createShell(e.leadId,eventFacts.displayName);j.contactId=c.id;}
+    rememberIdentity(s,c);
     if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,'Ready to reply');await store.release(lock,key);return response(j);
    }
@@ -178,42 +193,21 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     else if(pendingJob.eventId!==e.eventId&&['preparing','ready'].includes(pendingJob.phase)&&await store.transition(pendingJob.key,pendingJob.phase,'cancelled'))delete s.pending;
    }
    if(s.stopped||s.paused){
-    const seen=extractVerifiedContact({event:e,messages:s.messages,asked:s.contact||{}});
-    await updateContact(c,e.leadId,{displayName:seen.displayName,phone:seen.phone,email:seen.email});
-    rememberIdentity(s,c,seen);
+    if(!c){c=await createShell(e.leadId,eventFacts.displayName);j.contactId=c.id;}
+    rememberIdentity(s,c);
     if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
-   const seen=extractVerifiedContact({event:e,messages:s.messages,asked:s.contact||{}});
-   const blocked={phone:!!(seen.phone&&formatPhone(c.phone)!==seen.phone&&await conflictingIdentity(e.leadId,'phone',seen.phone)),email:!!(seen.email&&(formatEmail(c.email)||relayEmail(c.email))!==seen.email&&await conflictingIdentity(e.leadId,'email',seen.email))};
-   if(blocked.phone||blocked.email)c.identityConflicts=[...(c.identityConflicts||[]),...(blocked.phone?[{field:'phone'}]:[]),...(blocked.email?[{field:'email'}]:[])];
-   const plan=planAppointment({event:e,messages:s.messages,contact:c,memory:s.contact||{},blocked});
-   const incomingPhone=blocked.phone||(plan.extracted.phoneSource==='yelp-relay'&&formatPhone(c.phone))?'':plan.extracted.phone;
-   const incomingEmail=blocked.email||(plan.extracted.emailSource==='yelp-relay'&&(formatEmail(c.email)||relayEmail(c.email)))?'':plan.extracted.email;
-   await updateContact(c,e.leadId,{displayName:plan.extracted.displayName,phone:incomingPhone,email:incomingEmail});
-   s.contact=plan.memory;s.yelpLeadId=e.leadId;
-   if(plan.appointment){
-    const clock=new Date(now());
-    const base={messages:s.messages,knownPhone:blocked.phone?'':plan.knownPhone,knownEmail:blocked.email?'':plan.knownEmail,phoneDeclined:!!plan.memory.phoneDeclined,emailDeclined:!!plan.memory.emailDeclined,blockedPhone:blocked.phone,blockedEmail:blocked.email,memory:s.scheduling||{},now:clock};
-    let visit=planVisit(base);
-    if(visit.needsCalendar){
-     try{const context=await loadLiveSchedule(api,clock);visit=planVisit({...base,memory:visit.memory,context});if(context.staffChanges?.length&&visit.schedule)visit.schedule.configuration=context.staffChanges;if(context.mismatches?.length&&visit.schedule)visit.schedule.mismatches=context.mismatches;}
-     catch(error){visit=planVisit({...base,memory:visit.memory,context:{error:error instanceof Error?error.message:'Calendar read failed'}});}
-    }
-    if(visit.commit){
-     s.scheduling=visit.memory;s.schedule={...visit.schedule,at:now()};rememberIdentity(s,c,plan.extracted);await snapshot(j,s,'Scheduling');
-     const result=await commitBooking({api,store,request:{...visit.commit,leadId:e.leadId,contactId:c.id,mismatches:visit.schedule?.mismatches||[]},now:clock});
-     visit=bookingResult(visit,result);
-    }
-    plan.reply=visit.reply;plan.handoff=visit.handoff;plan.nextActor=visit.nextActor;plan.handoffReason=visit.handoffReason||'';plan.scheduler=true;plan.scheduleBooked=!!visit.schedule?.booked;
-    s.scheduling=visit.memory;s.schedule=visit.schedule?{...visit.schedule,at:now()}:null;
-   }else s.schedule=s.schedule?.needed?s.schedule:null;
-   rememberIdentity(s,c,plan.extracted);
-   if(c.identityConflicts?.length&&s.schedule&&!/was not merged|was not replaced/.test(s.schedule.detail||''))s.schedule.detail+=(c.identityConflicts.some(item=>item.kept)?' A different phone or email was not replaced on this customer.':' A different customer record already uses that phone or email, so it was not merged.');
+   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:()=>loadLiveSchedule(api,new Date(now())),commit:request=>commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id},now:new Date(now())})});
+   c=turn.contact||c;j.contactId=c.id;s.verified=turn.verified||s.verified;
+   s.contact={phoneDeclined:!!s.verified.phoneRefused,emailDeclined:!!s.verified.emailRefused,askedPhone:!!(s.verified.phone||s.verified.phoneRefused),askedEmail:!!(s.verified.email||s.verified.emailRefused)};
+   s.scheduling={service:s.verified.service||'',preference:s.verified.preference||null,offers:s.verified.offers||[],specialConfirmed:!!s.verified.specialConfirmed};
+   if(turn.schedule&&!(s.schedule?.booked&&s.schedule.appointment?.id&&!turn.schedule.booked))s.schedule={...turn.schedule,at:now()};
+   rememberIdentity(s,c);
+   if(c.identityConflicts?.some(item=>item.field==='phone'||item.field==='email')&&s.schedule&&!/was not replaced|Nothing was merged/.test(s.schedule.detail||''))s.schedule.detail+=' A different phone or email was not replaced on this customer.';
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s);await store.set(key,j);await snapshot(j,s,'Preparing reply');
-   const drafted=plan.appointment&&!plan.asksPrice?null:await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete});
-   const result=appointmentDraft(plan,drafted);j.result=result;
+   const result=turn.useDraft?await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete}):turn.result;j.result=result;
    const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';
