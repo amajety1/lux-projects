@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {LOCATION} from './yelp-agent/ghl-client.mjs';
-import {HORIZON_MS, SERVICES, ZONE, auditStaffChanges, creationFlags, eventPurpose, exceptionsFromSchedule, isoWithOffset, lockKeys, serviceByCalendar, slotAllowed, staffAssignmentChanges} from './scheduling.mjs';
+import {HORIZON_MS, SERVICES, ZONE, auditStaffChanges, bookingCalendarReason, calendarsForBooking, creationFlags, eventPurpose, exceptionsFromSchedule, isoWithOffset, lockKeys, parts, serviceByCalendar, slotAllowed, staffAssignmentChanges, zonedTimeToUtc} from './scheduling.mjs';
 
 const REQUIRED = ['calendars.readonly', 'calendars/events.readonly', 'calendars/events.write', 'contacts.readonly', 'contacts.write'];
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -22,7 +22,13 @@ function readFailure(error, what, scope) {
  const status = statusOf(error);
  const advice = scopeAdvice(error, scope);
  const said = error?.ghlMessage ? ` GoHighLevel said: ${error.ghlMessage}` : '';
- return `${what}.${status ? ` HTTP ${status}.` : ''}${advice}${said}`.replace(/[ \t]+/g, ' ').trim();
+ const original = !said && error?.message ? ` ${error.message}` : '';
+ return `${what}.${status ? ` HTTP ${status}.` : ''}${advice}${said}${original}`.replace(/[ \t]+/g, ' ').trim();
+}
+function failureText(error) {
+ const status = statusOf(error);
+ const said = error?.ghlMessage || error?.message || 'The calendar request failed';
+ return status ? `HTTP ${status}. ${said}` : said;
 }
 function timeout(error) {
  return error?.name === 'TimeoutError' || /timeout|aborted/i.test(String(error?.message || error));
@@ -78,7 +84,7 @@ export async function loadLiveSchedule(api, now = new Date()) {
    for (const event of data.events || data.appointments || []) events.push(normalizeEvent(event, service.calendarId));
   } catch (error) {
    note('calendars/events.readonly', '/calendars/events', error);
-   blocked = readFailure(error, 'Existing appointments could not be read, so no opening was offered', 'calendars/events.readonly');
+   blocked = readFailure(error, `Existing appointments on ${service.name} could not be read, so that booking was not checked`, 'calendars/events.readonly');
   }
   try {
    await api(`/calendars/${service.calendarId}/free-slots?startDate=${start}&endDate=${end}&timezone=${encodeURIComponent(ZONE)}`);
@@ -90,6 +96,75 @@ export async function loadLiveSchedule(api, now = new Date()) {
  }
  const named = Object.values(members).some(list => list.length);
  return {events, exceptions, staffChanges: named ? staffAssignmentChanges(members) : auditStaffChanges(), mismatches, permissions, requiredScopes: REQUIRED, error: blocked};
+}
+function overlapMs(service) {
+ return (service.duration + service.buffer) * 60000;
+}
+export function bookingReadWindow(service, start, span, now) {
+ const related = calendarsForBooking(service);
+ const lookback = Math.max(...related.map(overlapMs));
+ const when = Date.parse(start || '');
+ if (span === 'horizon' || !Number.isFinite(when)) return {start: now.getTime() - lookback, end: now.getTime() + HORIZON_MS, span: 'horizon'};
+ const forward = overlapMs(service);
+ let rangeStart = when - lookback;
+ let rangeEnd = when + forward;
+ if (service.dailyDropOff || span === 'day') {
+  const date = parts(new Date(when)).date;
+  const [year, month, day] = date.split('-').map(Number);
+  rangeStart = Math.min(rangeStart, zonedTimeToUtc(year, month, day, 0, 0).getTime());
+  rangeEnd = Math.max(rangeEnd, zonedTimeToUtc(year, month, day, 23, 59).getTime());
+ }
+ return {start: rangeStart, end: rangeEnd, span: span === 'day' ? 'day' : 'slot'};
+}
+function checkRow(calendar, why, window, read, status, error) {
+ return {service: calendar.name, calendarId: calendar.calendarId, why, read, start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString(), httpStatus: status || 0, error: error || ''};
+}
+async function hoursForCalendar(api, calendar) {
+ let body = {};
+ try {
+  const data = await api('/calendars/' + calendar.calendarId);
+  body = data.calendar || data;
+ } catch (error) {
+  throw error;
+ }
+ try {
+  return await readDateSchedule(api, calendar, body);
+ } catch (error) {
+  if (statusOf(error) === 404) return {rules: rulesFromCalendar(body)};
+  throw error;
+ }
+}
+export async function loadBookingSchedule(api, {serviceKey, start, span = 'slot', now = new Date()} = {}) {
+ const service = SERVICES[serviceKey];
+ const clock = now instanceof Date ? now : new Date(now);
+ if (!service) return {events: [], exceptions: {}, checks: [], attempted: false, error: 'The service calendar is not configured, so nothing was booked.'};
+ const related = calendarsForBooking(service);
+ const window = bookingReadWindow(service, start, span, clock);
+ const checks = [];
+ const events = [];
+ const exceptions = {};
+ for (const calendar of related) {
+  const why = bookingCalendarReason(service, calendar);
+  try {
+   const schedule = await hoursForCalendar(api, calendar);
+   Object.assign(exceptions, exceptionsFromSchedule(schedule));
+   checks.push(checkRow(calendar, why, window, 'hours', 200, ''));
+  } catch (error) {
+   const text = failureText(error);
+   checks.push(checkRow(calendar, why, window, 'hours', statusOf(error), text));
+   return {events, exceptions, checks, window, attempted: false, error: `The ${calendar.name} hours could not be read, so the ${service.name} time was not booked. ${text}`};
+  }
+  try {
+   const data = await api(`/calendars/events?locationId=${encodeURIComponent(LOCATION)}&calendarId=${encodeURIComponent(calendar.calendarId)}&startTime=${window.start}&endTime=${window.end}`);
+   for (const event of data.events || data.appointments || []) events.push(normalizeEvent(event, calendar.calendarId));
+   checks.push(checkRow(calendar, why, window, 'events', 200, ''));
+  } catch (error) {
+   const text = failureText(error);
+   checks.push(checkRow(calendar, why, window, 'events', statusOf(error), text));
+   return {events, exceptions, checks, window, attempted: false, error: `Existing appointments on ${calendar.name} could not be read, so the ${service.name} time was not booked. ${text}`};
+  }
+ }
+ return {events, exceptions, checks, window, attempted: false, error: ''};
 }
 const WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 function clock(hour, minute) {
@@ -175,14 +250,16 @@ export async function commitBooking({api, store, request, now = new Date()}) {
   const supplied = Array.isArray(request.events);
   let events = supplied ? request.events : [];
   let exceptions = request.exceptions || {};
+  let checks = [];
   if (!supplied) {
-   const live = await loadLiveSchedule(api, now);
-   if (live.error) return {status: 'failed', error: live.error, serviceKey: service.key, purpose: request.purpose};
+   const live = await loadBookingSchedule(api, {serviceKey: service.key, start: request.start, span: 'slot', now});
+   checks = live.checks || [];
+   if (live.error) return {status: 'failed', error: live.error, checks, attempted: false, serviceKey: service.key, purpose: request.purpose, start: request.start};
    events = live.events;
    exceptions = live.exceptions;
   }
   const decision = slotAllowed({service, purpose: request.purpose, start: request.start, now, events, exceptions});
-  if (!decision.ok) return {status: 'unavailable', reason: decision.reason, serviceKey: service.key, purpose: request.purpose};
+  if (!decision.ok) return {status: 'unavailable', reason: decision.reason, checks, attempted: false, serviceKey: service.key, purpose: request.purpose, start: request.start};
   const reservedEnd = decision.end.toISOString();
   const flags = creationFlags({service, purpose: request.purpose, start: request.start, now});
   if (!flags.allow) return {status: 'rejected', reason: flags.reason, serviceKey: service.key, purpose: request.purpose};
@@ -204,7 +281,7 @@ export async function commitBooking({api, store, request, now = new Date()}) {
     if (!timeout(error)) {
      const scope = scopeAdvice(error, 'calendars/events.write');
      const mismatch = (request.mismatches || []).filter(Boolean).join(' ');
-     return finish(store, idem, {status: 'failed', error: `${error.message}.${scope}${mismatch ? ' ' + mismatch : ''}`, serviceKey: service.key, purpose: request.purpose});
+     return finish(store, idem, {status: 'failed', error: `${error.message}.${scope}${mismatch ? ' ' + mismatch : ''}`, checks, attempted: true, serviceKey: service.key, purpose: request.purpose, start: request.start});
     }
     try {
      const found = await reconcile(api, {...request, calendarId: service.calendarId});

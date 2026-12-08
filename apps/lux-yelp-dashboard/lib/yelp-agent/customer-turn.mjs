@@ -1,4 +1,4 @@
-import {SERVICES, bookingAction, bookingResult, formatWhen} from '../scheduling.mjs';
+import {SERVICES, bookingAction, bookingResult, formatWhen, zonedTimeToUtc} from '../scheduling.mjs';
 import {applyUnderstanding, emptyVerified, interpretRequest, parseModelJson, replyGuard, replyRequest, toolResult} from '../conversation-understanding.mjs';
 
 const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
@@ -160,13 +160,12 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  const fields = {serviceKey: understanding.verified.serviceAmbiguous ? '' : understanding.verified.service, ambiguousService: !!understanding.verified.serviceAmbiguous, specialConfirmed: !!understanding.verified.specialConfirmed, preference: understanding.verified.preference, selection: understanding.selection, offers: understanding.verified.offers || [], reserve: !!understanding.reserve, knownPhone, knownEmail, phoneRefused: !!understanding.verified.phoneRefused, emailRefused: !!understanding.verified.emailRefused, ambiguousContact: !!understanding.ambiguousContact && (!knownPhone || !knownEmail), now: clock};
  let action = bookingAction({...fields, contactConflict: conflict, context: null});
  if (action.type === 'need-calendar') {
-  let context;
-  try { context = await loadSchedule(); }
-  catch (error) { context = {error: error instanceof Error ? error.message : 'Calendar read failed'}; }
-  action = bookingAction({...fields, contactConflict: conflict, context});
-  if (action.schedule) {
-   action.schedule.configuration = context?.staffChanges || [];
-   action.schedule.mismatches = context?.mismatches || [];
+  const moment = bookingMoment(fields);
+  let context = await readBookingCalendar(loadSchedule, {serviceKey: fields.serviceKey, purpose: action.purpose, start: moment.start, span: moment.span});
+  action = applyCalendar(fields, conflict, context);
+  if (!context?.error && moment.span === 'slot' && (action.type === 'no-opening' || (action.type === 'offer' && !action.exact))) {
+   context = await readBookingCalendar(loadSchedule, {serviceKey: fields.serviceKey, purpose: action.purpose, start: moment.start, span: 'horizon'});
+   action = applyCalendar(fields, conflict, context);
   }
  }
  if (understanding.ambiguousContact && action.type === 'need-contact' && action.schedule) {
@@ -175,8 +174,19 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
   action.schedule.diagnostics = {kind: 'ambiguous-information', summary: detail};
  }
  if (conflict && action.schedule) action.schedule.diagnostics = {...action.schedule.diagnostics, kind: 'contact-conflict', phoneContactId: conflict.phoneContactId || '', emailContactId: conflict.emailContactId || '', otherContactId: conflict.otherId || ''};
- if (action.type === 'commit') action = settle(action, await commit({...action.commit, mismatches: action.schedule?.mismatches || []}));
- else if (action.offers?.length) understanding.verified.offers = action.offers;
+ if (action.type === 'commit') {
+  const committed = await commit({...action.commit, mismatches: action.schedule?.mismatches || []});
+  action = settle(action, committed);
+  if (committed?.status === 'unavailable') {
+   const wider = await readBookingCalendar(loadSchedule, {serviceKey: fields.serviceKey, purpose: action.purpose, start: action.commit?.start || '', span: 'horizon'});
+   if (wider.error) action = applyCalendar(fields, conflict, wider);
+   else {
+    const again = bookingAction({...fields, reserve: false, contactConflict: conflict, context: wider});
+    if (again.type !== 'commit') action = again;
+   }
+  }
+ }
+ if (action.type !== 'commit' && action.offers?.length) understanding.verified.offers = action.offers;
  traceBooking(activity, action, action.schedule?.commitResult || null);
  if (action.serviceKey) understanding.verified.service = action.serviceKey;
  const priceDraft = understanding.asksPrice || wantsPrice ? await approvedPrice(draft, {messages, pricing, complete, reviewComplete}) : '';
@@ -185,6 +195,40 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  recordReplyFailure(action, reply);
  traceReply(activity, reply);
  return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule?.diagnostics || understanding.diagnostics, scheduling: true};
+}
+function bookingMoment(fields) {
+ const offers = fields.offers || [];
+ const selection = fields.selection;
+ let selected = null;
+ if (selection?.accept && offers.length) {
+  if (Number.isInteger(selection.index) && offers[selection.index]) selected = offers[selection.index];
+  else if (selection.minutes != null) selected = offers.find(offer => offer.minutes === selection.minutes) || (offers.length === 1 ? offers[0] : null);
+  else if (offers.length === 1) selected = offers[0];
+ }
+ if (selected?.start) return {start: selected.start, span: 'slot'};
+ const preference = fields.preference;
+ if (preference?.date && Number.isInteger(preference.minutes)) {
+  const [year, month, day] = preference.date.split('-').map(Number);
+  return {start: zonedTimeToUtc(year, month, day, Math.floor(preference.minutes / 60), preference.minutes % 60).toISOString(), span: 'slot'};
+ }
+ if (preference?.date) {
+  const [year, month, day] = preference.date.split('-').map(Number);
+  return {start: zonedTimeToUtc(year, month, day, 12, 0).toISOString(), span: 'day'};
+ }
+ return {start: '', span: 'horizon'};
+}
+async function readBookingCalendar(loadSchedule, request) {
+ try { return await loadSchedule(request); }
+ catch (error) { return {error: error instanceof Error ? error.message : 'Calendar read failed', checks: []}; }
+}
+function applyCalendar(fields, conflict, context) {
+ const action = bookingAction({...fields, contactConflict: conflict, context});
+ if (action.schedule) {
+  action.schedule.configuration = context?.staffChanges || [];
+  action.schedule.mismatches = context?.mismatches || [];
+  action.schedule.checks = context?.checks || [];
+ }
+ return action;
 }
 function samePreference(left, right) {
  return (left?.date || '') === (right?.date || '') && (left?.minutes ?? null) === (right?.minutes ?? null);
@@ -274,5 +318,6 @@ function traceBooking(activity, action, explicit) {
  const blocked = /write blocked|blocked for this test/i.test(String(result.error || result.reason || ''));
  const created = result.status === 'created' && !!result.appointmentId;
  const booking = blocked ? 'blocked' : created ? (synthetic ? 'simulated' : 'created') : 'failed';
- activity.step({name: 'Booking', kind: 'booking', outcome: result.duplicate ? 'not-attempted' : booking, booking, transport: synthetic || booking === 'simulated' ? 'simulated' : created ? 'live' : 'none', freshRequest: !result.duplicate, repeatedStored: !!result.duplicate, result: result.duplicate ? `No new appointment request. A stored ${booking === 'simulated' ? 'simulated success' : booking === 'created' ? 'booking' : 'result'} was reused.` : booking === 'simulated' ? 'Simulated successfully. No GoHighLevel appointment was created.' : booking === 'created' ? `GoHighLevel returned appointment ${result.appointmentId}. Read-back is separate from this response.` : booking === 'blocked' ? 'Blocked. No appointment was created.' : 'Failed. No appointment was booked.', reason: result.duplicate ? `Stored status: ${result.status || 'created'}` : (result.error || result.reason || ''), error: result.error || result.reason || '', request: {service: result.serviceKey || action?.serviceKey || '', start: result.start || action?.commit?.start || '', purpose: result.purpose || action?.purpose || ''}});
+ const notSent = result.attempted === false;
+ activity.step({name: 'Booking', kind: 'booking', outcome: result.duplicate ? 'not-attempted' : booking, booking, transport: synthetic || booking === 'simulated' ? 'simulated' : created ? 'live' : 'none', freshRequest: !result.duplicate && !notSent, repeatedStored: !!result.duplicate, result: result.duplicate ? `No new appointment request. A stored ${booking === 'simulated' ? 'simulated success' : booking === 'created' ? 'booking' : 'result'} was reused.` : notSent ? 'Appointment creation was not attempted.' : booking === 'simulated' ? `Simulated successfully. Appointment ${result.appointmentId} was stored for this test. No GoHighLevel appointment was created.` : booking === 'created' ? `GoHighLevel returned appointment ${result.appointmentId}. Read-back is separate from this response.` : booking === 'blocked' ? 'Blocked. No appointment was created.' : 'Failed. No appointment was booked.', reason: result.duplicate ? `Stored status: ${result.status || 'created'}` : (result.error || result.reason || ''), error: result.error || result.reason || '', request: {service: result.serviceKey || action?.serviceKey || '', start: result.start || action?.commit?.start || '', purpose: result.purpose || action?.purpose || '', appointmentId: result.appointmentId || '', checks: result.checks || action?.schedule?.checks || []}});
 }

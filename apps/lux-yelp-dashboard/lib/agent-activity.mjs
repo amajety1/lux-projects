@@ -143,7 +143,7 @@ export function createActivity({scope, eventId, agentVersion, at, deployment = '
    };
    let detail = JSON.stringify(record);
    if (detail.length > 24000) {
-    record.steps = record.steps.filter(step => step.kind === 'booking' || step.kind === 'appointment-request' || step.kind === 'exception' || step.kind === 'stop' || step.kind === 'reply').slice(-20);
+    record.steps = record.steps.filter(step => step.kind === 'booking' || step.kind === 'appointment-request' || step.kind === 'exception' || step.kind === 'stop' || step.kind === 'reply' || (step.kind === 'ghl' && (step.outcome === 'failed' || step.outcome === 'blocked'))).slice(-20);
     record.truncated = true;
     detail = JSON.stringify(record).slice(0, 24000);
    }

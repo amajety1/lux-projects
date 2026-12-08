@@ -5,7 +5,7 @@ import {isExplicitPause,releaseAccidentalHold} from './attention-gate.mjs';
 import {blocksAuthorization,foldOlderEvents,isNewerThan} from './turn-order.mjs';
 import {obligationFor} from '../yelp-follow-up.mjs';
 import {asksPrice, contactPatch, createContactBody, extractVerifiedContact, formatEmail, formatPhone, isPlaceholderContact, relayEmail} from '../customer-contact.mjs';
-import {commitBooking, loadLiveSchedule} from '../ghl-booking.mjs';
+import {commitBooking, loadBookingSchedule} from '../ghl-booking.mjs';
 import {readAvailability} from '../availability.mjs';
 import {linkDecision} from '../contact-link.mjs';
 import {migrateVerified} from '../conversation-understanding.mjs';
@@ -243,7 +243,7 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
     activity.early('prepare',s.stopped?'The conversation is stopped. No appointment request was attempted.':'The bot is paused. No appointment request was attempted.');
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
-   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),activity,resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:()=>loadLiveSchedule(api,new Date(now())),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:request=>commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id,holdUntilApproved:holdBooking===true},now:new Date(now())})});
+   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),activity,resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:request=>loadBookingSchedule(api,{...(request||{}),now:new Date(now())}),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:request=>commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id,holdUntilApproved:holdBooking===true},now:new Date(now())})});
    c=turn.contact||c;j.availabilityOnly=!!turn.availabilityOnly;if(!c&&!j.availabilityOnly)throw Error('Lead contact not found yet');j.contactId=c?.id||'';s.verified=turn.verified||s.verified;
    s.contact={phoneDeclined:!!s.verified.phoneRefused,emailDeclined:!!s.verified.emailRefused,askedPhone:!!(s.verified.phone||s.verified.phoneRefused),askedEmail:!!(s.verified.email||s.verified.emailRefused)};
    s.scheduling={service:s.verified.service||'',preference:s.verified.preference||null,offers:s.verified.offers||[],specialConfirmed:!!s.verified.specialConfirmed};

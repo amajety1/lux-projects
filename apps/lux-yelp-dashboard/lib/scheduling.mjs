@@ -413,6 +413,16 @@ export function bookingResult(visit, result) {
  return {reply: "I couldn't book that time. A person at the shop will finish scheduling.", handoff: true, nextActor: 'lux', handoffReason: detail, memory: {...visit.memory, offers: []}, schedule: {...visit.schedule, needed: true, booked: false, phase: 'failed', detail, appointment: null, notification}, commit: null};
 }
 
+export function calendarsForBooking(service) {
+ if (!service) return [];
+ if (service.pool === 'tint') return [SERVICES.tint, SERVICES.tintSpecial];
+ return [service];
+}
+export function bookingCalendarReason(service, calendar) {
+ if (calendar.key === service.key) return 'selected service';
+ if (service.pool === 'tint' && calendar.pool === 'tint') return 'shares tint capacity';
+ return 'required for this booking';
+}
 export function lockKeys(service, purpose, start) {
  if (service.pool === 'tint') return ['pool:tint'];
  if (service.key === 'ppf' && purpose === 'drop_off') return ['calendar:ppf', `ppf-day:${parts(new Date(start)).date}`];
