@@ -1,4 +1,4 @@
-import {SERVICES, bookingAction, bookingResult} from '../scheduling.mjs';
+import {SERVICES, bookingAction, bookingResult, formatWhen} from '../scheduling.mjs';
 import {applyUnderstanding, emptyVerified, interpretRequest, parseModelJson, replyGuard, replyRequest, toolResult} from '../conversation-understanding.mjs';
 
 const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
@@ -46,36 +46,39 @@ async function readReply(complete, messages) {
  return reply;
 }
 function continuation(action, extra) {
- if (extra.appointmentId) return `Your ${extra.purpose || 'appointment'} is booked as appointment ${extra.appointmentId}. That is the reserved time, not a promise the work will be finished that day. This Yelp chat is the confirmation.`;
- if (action.type === 'need-time') return `What day and time works for the ${action.purposeLabel || 'visit'}?`;
+ if (extra.appointmentId) return `You're booked for ${extra.when || 'that time'}. This chat is the confirmation (${extra.appointmentId}). That's the ${extra.purpose || 'appointment'} time, not a promise the work is done that day.`;
+ if (action.type === 'need-time') return `What day works for the ${action.purposeLabel || 'visit'}?`;
  if (action.type === 'need-contact') {
   const missing = action.missing || [];
-  if (missing.includes('phone') && missing.includes('email')) return "What's the best phone number and email for the appointment?";
-  if (missing.includes('phone')) return "What's the best phone number for the appointment?";
-  return "What's the best email for the appointment?";
+  if (missing.includes('phone') && missing.includes('email')) return "What's a good phone number and email?";
+  if (missing.includes('phone')) return "What's a good number?";
+  return "What's a good email?";
  }
- if (action.type === 'need-service') return 'Which service should I schedule: window tint, ceramic coating, detailing, ECU tuning, PPF, or vinyl?';
- if (action.type === 'confirm-special') return 'Do you want the $199 tint special, or regular window tint?';
- if (action.type === 'clarify-service') return 'Which service should I schedule?';
- if (action.type === 'clarify-offer' && action.offers?.length) return `Which of these times should I use: ${action.offers.map(offer => offer.label).join('; ')}?`;
+ if (action.type === 'need-service') return 'What are you looking to get done? Tint, ceramic, detailing, ECU, PPF, or vinyl?';
+ if (action.type === 'confirm-special') return 'Did you want the $199 tint special, or regular tint?';
+ if (action.type === 'clarify-service') return 'Which one did you want?';
+ if (action.type === 'clarify-offer' && action.offers?.length) return `Which of these did you want: ${action.offers.map(offer => offer.label).join('; ')}?`;
  if (action.type === 'offer' && action.offers?.length) {
   const times = action.offers.map(offer => offer.label).join('; ');
-  if (action.exact) return `${times} is open for a ${action.serviceName} ${action.purposeLabel}. Should I book that?`;
-  if (action.day) return `These ${action.purposeLabel} times are open: ${times}. Which works?`;
-  return `That time isn't open. I can do ${times}. Which works?`;
+  if (action.exact) return `${times} is open. Want us to book it?`;
+  if (action.day) return `We can do ${times}. Any of those work?`;
+  return `That one's taken. We can do ${times}.`;
  }
  if (action.type === 'availability' && action.offers?.length) {
-  const times = action.offers.map(offer => offer.label).join('; ');
-  const more = action.schedule?.availability?.more ? ' There are more times if you want them.' : '';
-  return `These times are open: ${times}.${more}`;
+  const times = action.offers.map(offer => offer.label).join(', ');
+  const more = action.schedule?.availability?.more ? ' We can pull more if you want.' : '';
+  return `We can do ${times}.${more} Any of those work?`;
  }
- if (action.type === 'availability-empty') return `I checked ${windowText(action.schedule?.availability?.searched)} and nothing is open in that window.`;
- if (action.type === 'availability-error') return "I couldn't read the calendar just now, so I don't know what is open. That is a lookup failure, not a full day.";
- if (action.type === 'availability-clarify') return action.schedule?.availability?.clarification || 'Which day should I check?';
- if (action.type === 'contact-conflict') return "That phone and email are on two different customer records, so I didn't combine them. Which record should I use?";
- if (action.type === 'calendar-unavailable') return "I can't read the shop calendar right now, so I have not offered a time.";
- if (action.type === 'failed' || action.type === 'uncertain' || action.type === 'unavailable' || action.type === 'no-opening' || action.type === 'contact-declined') return action.schedule?.detail || "I couldn't book that time. No appointment has been booked.";
+ if (action.type === 'availability-empty') return `Nothing open on ${windowText(action.schedule?.availability?.searched)}.`;
+ if (action.type === 'availability-error') return "We couldn't pull the calendar, so we don't know what's open. The lookup failed. That's not a full day.";
+ if (action.type === 'availability-clarify') return action.schedule?.availability?.clarification || 'Which day?';
+ if (action.type === 'contact-conflict') return "That phone and email are on two different records, so we left them separate. Which one should we use?";
+ if (action.type === 'calendar-unavailable') return "We can't see the calendar right now, so we haven't held a time.";
+ if (action.type === 'failed' || action.type === 'uncertain' || action.type === 'unavailable' || action.type === 'no-opening' || action.type === 'contact-declined') return action.schedule?.detail || "That didn't book. Nothing is held.";
  return '';
+}
+export function fallbackReply(action, extra = {}) {
+ return continuation(action, extra);
 }
 function deniesConfirmation(text) {
  return /don(?:'|’)t have that appointment confirmed/i.test(String(text || ''));
@@ -94,7 +97,7 @@ async function safeReply(complete, messages, action, extra) {
  }
  if (failure && failure.kind !== 'timeout') {
   try {
-   const rewritten = await readReply(complete, [...request, {role: 'assistant', content: reply || '(empty)'}, {role: 'user', content: `Rewrite the customer reply as one JSON object. ${failure.summary} appointmentId is ${extra.appointmentId || 'absent'}.`}]);
+   const rewritten = await readReply(complete, [...request, {role: 'assistant', content: reply || '(empty)'}, {role: 'user', content: `Rewrite the customer reply as one JSON object. Answer only the latest message, like someone at the shop texting. Say we, not I. Do not restate the vehicle, film, price, coverage, exclusions, or contact details unless that fact changed, the customer asked, or it is the missing detail. ${failure.summary} appointmentId is ${extra.appointmentId || 'absent'}.`}]);
    const problem = guard(rewritten);
    if (!problem && !deniesConfirmation(rewritten)) return {reply: rewritten, failure: null, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || '', source: 'rewrite', trigger: ''};
    reply = rewritten;
@@ -172,7 +175,8 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  traceBooking(activity, action, action.schedule?.commitResult || null);
  if (action.serviceKey) understanding.verified.service = action.serviceKey;
  const priceDraft = understanding.asksPrice || wantsPrice ? await approvedPrice(draft, {messages, pricing, complete, reviewComplete}) : '';
- const reply = await safeReply(complete, messages, action, {knownPhone, knownEmail, phoneRefused: understanding.verified.phoneRefused, emailRefused: understanding.verified.emailRefused, priceDraft, appointmentId: action.appointmentId || '', purpose: action.purposeLabel || ''});
+ const bookedAt = action.schedule?.appointment?.start;
+ const reply = await safeReply(complete, messages, action, {knownPhone, knownEmail, phoneRefused: understanding.verified.phoneRefused, emailRefused: understanding.verified.emailRefused, priceDraft, appointmentId: action.appointmentId || '', purpose: action.purposeLabel || '', when: bookedAt ? formatWhen(bookedAt) : ''});
  recordReplyFailure(action, reply);
  traceReply(activity, reply);
  return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule?.diagnostics || understanding.diagnostics, scheduling: true};

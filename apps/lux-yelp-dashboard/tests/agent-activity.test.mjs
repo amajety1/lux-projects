@@ -104,7 +104,7 @@ test('yes after the offered Wednesday time simulates a booking, and a retry does
  const remote = ghl();
  const state = createTestSession({owner: 'sam', mode: 'simulated', outcome: 'success', now: new Date(NOW)});
  const offered = await turn(state, OFFER, remote);
- assert.match(offered.reply, /Should I book that/);
+ assert.match(offered.reply, /Want us to book it/);
  assert.equal(bookingStep(offered.activity).outcome, 'not-attempted');
  assert.equal(offered.activity.steps.some(step => step.kind === 'appointment-request'), false);
  assert.equal(offered.activity.understood.service, 'tint');

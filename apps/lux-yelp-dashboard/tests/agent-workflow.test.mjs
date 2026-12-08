@@ -707,7 +707,7 @@ test('a failed hours lookup does not confirm a booking, and the two errors stay 
  assert.equal(schedule.replyFailure.kind,'reply-guard');
  assert.match(schedule.replyFailure.summary,/appointment id/);
  assert.doesNotMatch(reply,/\bbooked\b|\breserved\b|all set/i);
- assert.match(reply,/have not offered a time/);
+ assert.match(reply,/haven't held a time/);
  assert.equal(x.control.posts||0,0);
 });
 function slotStamp(date, hour, minute){return `${date}T${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}:00-05:00`;}
@@ -796,7 +796,7 @@ test('yes after one offered time books that slot instead of denying the appointm
   return JSON.stringify({reply:"I don't have that appointment confirmed."});
  };
  const offer=await x.w.prepare({...event,eventId:'offer-tint',text:'I need window tint on Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
- assert.match(JSON.parse(offer.plan_json).reply,/Should I book that/);
+ assert.match(JSON.parse(offer.plan_json).reply,/Want us to book it/);
  assert.equal(x.control.posts||0,0);
  const booked=await x.w.prepare({...event,eventId:'book-tint',text:'yes book it'});
  const reply=JSON.parse(booked.plan_json).reply;
