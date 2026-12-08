@@ -1,14 +1,15 @@
 import {env} from 'cloudflare:workers';
-import {fingerprint} from './yelp-agent/agent.mjs';
+import {VERSION, fingerprint} from './yelp-agent/agent.mjs';
 import {draftWithNotes} from '../chatbot/draft.mjs';
 import {ANSWER_MODEL, openaiComplete} from '../chatbot/openai.mjs';
 import {pricingNotes} from './pricing-notes';
 import pricing from './yelp-agent/pricing.json';
 import {OUTCOMES, createRestrictedTransport} from './agent-test/guard.mjs';
-import {createTestSession, deleteTestSession, loadTestSession, runTestTurn, saveTestSession} from './agent-test/run.mjs';
+import {createTestSession, deleteTestSession, loadTestSession, runTestTurn, saveTestSession, transportMode} from './agent-test/run.mjs';
+import {cleanExampleMessages, loadBookingExample, sessionHistory} from './booking-example.mjs';
 import {REAL_BOOKING_DISCLOSURE, approveTestBooking, cancelTestBooking, listTestBookings, saveAwaitingBooking} from './agent-test/bookings.mjs';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
-import {loadActivity, saveActivity} from './agent-activity.mjs';
+import {createActivity, loadActivity, recordGhlCall, saveActivity} from './agent-activity.mjs';
 
 const json = (data: unknown, status = 200) => Response.json(data, {status, headers: {'Cache-Control': 'no-store'}});
 type PreviewUser = {userId: string};
@@ -45,7 +46,7 @@ export async function agentPreview(req: Request, user: PreviewUser) {
    if (body.op === 'thread') return json({error: 'That test session expired or belongs to another person. Start a new test.', bookings: await listTestBookings(db, user.userId)}, 404);
    return json({error: 'That test session expired or belongs to another person. Start a new test.'}, 404);
   }
-  if (body.op === 'thread') return json({sessionId: state!.id, mode: state!.mode, turns: (state!.turns || []).map((turn: {at?: string; eventId?: string; activityId?: string; text?: string; reply?: string}) => ({at: turn.at || '', eventId: turn.eventId || '', activityId: turn.activityId || '', text: turn.text || '', reply: turn.reply || ''})), bookings: await listTestBookings(db, user.userId)});
+  if (body.op === 'thread') return json({sessionId: state!.id, mode: state!.mode, turns: (state!.turns || []).map((turn: {at?: string; eventId?: string; activityId?: string; text?: string; reply?: string}) => ({at: turn.at || '', eventId: turn.eventId || '', activityId: turn.activityId || '', text: turn.text || '', reply: turn.reply || ''})), history: sessionHistory(state), exampleReady: !!state!.example && !(state!.turns || []).length, exampleActivityId: state!.example?.activityId || '', exampleNote: state!.example?.note || '', bookings: await listTestBookings(db, user.userId)});
   const detail = await loadActivity(db, {id: String(body.activityId || ''), scope: 'test:' + state!.id});
   if (!detail) return json({recorded: false, error: 'No activity was recorded for this reply. Earlier turns were not traced.'}, 404);
   return json(detail);
@@ -73,6 +74,49 @@ export async function agentPreview(req: Request, user: PreviewUser) {
    const status = error && typeof error === 'object' && 'status' in error && Number.isInteger(error.status) ? Number(error.status) : 409;
    return json({error: message, customerMessagesSent: 0, noRealAppointment: true, bookings: await listTestBookings(db, user.userId)}, status);
   }
+ }
+ if (body.op === 'example') {
+  if (mode !== 'simulated' && mode !== 'real') return json({error: 'Choose simulation or real booking test. Nothing was booked.', noRealAppointment: true}, 400);
+  const exampleSettings = env as unknown as {GHL_TOKEN?: string; CF_VERSION_METADATA?: {id?: string}};
+  const exampleToken = exampleSettings.GHL_TOKEN?.trim();
+  if (!exampleToken) return json({error: 'GoHighLevel is not connected. No calendar was invented.', customerMessagesSent: 0, noRealAppointment: true}, 503);
+  const edited = cleanExampleMessages(body.messages);
+  if (edited && !edited.some(message => message.role === 'user')) return json({error: 'The example needs the customer messages. Nothing was booked.', noRealAppointment: true}, 400);
+  const now = new Date();
+  const existing = body.sessionId ? await loadTestSession(db, body.sessionId, user.userId, now) : null;
+  if (edited && body.sessionId && !existing) return json({error: 'That test session expired or belongs to another person. Start a new test.', noRealAppointment: true}, 404);
+  if (edited && existing && existing.mode !== mode) return json({error: 'Start over to switch between simulation and a real booking test. No appointment was created.', noRealAppointment: true}, 409);
+  if (!edited && existing) await deleteTestSession(db, existing.id, user.userId);
+  const state = edited && existing ? existing : createTestSession({owner: user.userId, mode, outcome: 'success', now, label: 'Booking example'});
+  state.turns = [];
+  state.values = {};
+  state.overlay = {contacts: {}, notes: {}, appointments: []};
+  state.eventCount = 0;
+  state.attention = null;
+  state.snapshots = [];
+  state.alerts = [];
+  const trace = {reads: [] as unknown[], writes: [] as unknown[]};
+  const cursor = {reads: 0, writes: 0};
+  const transport = createRestrictedTransport({mode, outcome: 'success', overlay: state.overlay, trace, fetchImpl: fetch, permit: {appointment: false, cancelId: '', contactId: ''}});
+  const raw = ghlClient(exampleToken, transport);
+  const activity = createActivity({scope: 'test:' + state.id, eventId: 'example:' + state.id, agentVersion: VERSION, at: now.toISOString(), deployment: exampleSettings.CF_VERSION_METADATA?.id || ''});
+  const api = (path: string, method?: string, payload?: unknown) => recordGhlCall(raw, activity, path, method, payload, () => transportMode(trace, cursor));
+  let seeded;
+  try { seeded = await loadBookingExample({state, api, now, messages: edited}); }
+  catch (error) {
+   const message = error instanceof Error ? error.message : 'The example could not check the calendar.';
+   return json({error: message, customerMessagesSent: 0, noRealAppointment: true}, 409);
+  }
+  activity.understand({ok: true, intent: 'book', service: seeded.facts.service, date: seeded.facts.date, minutes: seeded.facts.minutes, phonePresent: seeded.facts.phonePresent, emailPresent: seeded.facts.emailPresent, selection: false, reserve: false});
+  activity.step({name: 'Availability', kind: 'availability', outcome: seeded.availability?.kind === 'api-error' ? 'failed' : seeded.availability?.queried ? 'read' : 'not-attempted', booking: 'not-attempted', transport: seeded.availability?.queried ? 'live' : 'none', result: seeded.availability?.kind || 'not-checked', reason: seeded.facts.date || '', error: seeded.availability?.error || ''});
+  activity.step({name: 'Booking', kind: 'booking', outcome: 'not-attempted', booking: 'not-attempted', transport: 'none', result: 'Appointment creation was not attempted.', reason: 'The example stops before the customer confirms.'});
+  activity.reply({source: 'example'});
+  const record = activity.export();
+  state.example = {ready: seeded.ready, note: seeded.note, activityId: record.id};
+  await saveTestSession(db, state, now);
+  try { await saveActivity(db, record); }
+  catch (error) { console.error('activity', error instanceof Error ? error.message : 'failed'); }
+  return json({sessionId: state.id, mode: state.mode, messages: seeded.messages, ready: seeded.ready, note: seeded.note, activityId: record.id, bookings: await listTestBookings(db, user.userId), customerMessagesSent: 0, noRealAppointment: true});
  }
  const settings = env as unknown as {OPENAI_API_KEY?: string; OPENAI_MODEL?: string; GHL_TOKEN?: string; CF_VERSION_METADATA?: {id?: string}};
  const apiKey = settings.OPENAI_API_KEY?.trim();

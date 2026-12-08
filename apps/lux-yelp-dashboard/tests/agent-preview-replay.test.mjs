@@ -15,7 +15,7 @@ function harness({replay}={}){
  ['new','retry','download','send','message','submitIntake','status','thread','intake','startArea','notes','heldContinue','replayBanner','chat','formMode','chatMode','share','startChatHelp'].forEach(get);
  get('chat').requestSubmit=()=>get('chat').onsubmit({preventDefault(){}});
  get('intake').reset=()=>{};
- const document={getElementById:get,querySelectorAll:s=>s==='[data-example]'?[]:[],createElement:()=>({className:'',textContent:'',dataset:{},children:[],append(...c){this.children.push(...c)},replaceChildren(){this.children=[]},remove(){},addEventListener(){}})};
+ const document={getElementById:get,querySelectorAll:s=>s==='[data-example]'?[]:[],createElement:()=>({className:'',textContent:'',dataset:{},children:[],append(...c){this.children.push(...c)},replaceChildren(){this.children=[]},remove(){},setAttribute(){},addEventListener(type,fn){(this.listeners||(this.listeners={}))[type]=fn}})};
  const ctx=vm.createContext({
   document,console,JSON,Date,Blob:class{constructor(parts){this.parts=parts}},URL:{createObjectURL:()=>'blob:test',revokeObjectURL(){}},
   location:{origin:'https://lux.test',href:'https://lux.test/test-agent'},
@@ -23,6 +23,10 @@ function harness({replay}={}){
   sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},
   fetch:async(url,opts)=>{
    requests.push({url,body:JSON.parse(opts.body)});
+   if(requests.at(-1).body.op==='example'){
+    const data={sessionId:'ats'+'b'.repeat(24),ready:true,note:'Type yes to book. Nothing is booked yet.',activityId:'act'+'c'.repeat(24),messages:[{role:'user',content:'Question: What kind of service are you looking for? Answer: window tint'},{role:'assistant',content:'Which windows and which film?'},{role:'user',content:'all windows, MEGAMAX'},{role:'assistant',content:'MEGAMAX on the side and rear windows. What day works for you to bring it in?'},{role:'user',content:'this Saturday at 2:30'},{role:'assistant',content:'Saturday, December 12 at 2:30 PM is open. Want us to book it?'}]};
+    return {status:200,ok:true,json:async()=>data,text:async()=>JSON.stringify(data)};
+   }
    const data={sessionId:'ats'+'a'.repeat(24),reply:'Test reply only',result:{status:'awaiting_human_review',candidate:{reply:'Test reply only',handoff:false}},version:'test-version',elapsedMs:12,mode:'blocked',writes:[],reads:[],calendar:{queried:false,calls:[]},understood:{},delivery:{yelp:'not-sent',followUpScheduled:false},noRealAppointment:true};
    return {status:200,ok:true,json:async()=>data,text:async()=>JSON.stringify(data)};
   },
@@ -68,4 +72,28 @@ test('Send form posts the prefilled Yelp request, and start over clears that ses
  assert.deepEqual(p.requests[1].body,{op:'reset',sessionId:'ats'+'a'.repeat(24)});
  assert.equal(p.get('intake').hidden,false);
  assert.equal(p.requests.every(r=>r.url==='/api/agent-preview'),true);
+});
+
+test('Load booking example shows an editable conversation and stops before yes',async()=>{
+ const p=harness();
+ assert.match(html,/Load booking example/);
+ p.get('loadExample').onclick();
+ await p.settle(1);
+ assert.equal(p.requests[0].body.op,'example');
+ assert.equal(p.requests[0].body.mode,'simulated');
+ assert.equal(p.requests[0].body.messages,undefined);
+ assert.equal(p.get('intake').hidden,true);
+ assert.equal(p.get('chat').hidden,false);
+ assert.equal(p.get('thread').children.length,6);
+ assert.match(p.get('replayBanner').textContent,/type yes/i);
+ assert.match(p.get('thread').children[5].children[1].textContent,/Want us to book it/);
+ assert.equal(p.get('thread').children[4].children[1].className,'line');
+ const box=p.get('thread').children[4].children[1];
+ box.value='this Saturday at 3';
+ box.listeners.change();
+ await p.settle(2);
+ assert.equal(p.requests[1].body.op,'example');
+ assert.equal(p.requests[1].body.sessionId,'ats'+'b'.repeat(24));
+ assert.equal(p.requests[1].body.messages[4].content,'this Saturday at 3');
+ assert.equal(p.requests.some(request=>request.body.text==='yes'),false);
 });

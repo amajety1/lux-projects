@@ -151,7 +151,7 @@ export function describeTransportEntry(entry) {
  const simulated = entry.source === 'simulated';
  return {transport: simulated ? 'simulated' : 'live', status: Number.isInteger(entry.status) ? entry.status : 0, error: entry.error || ''};
 }
-function transportMode(trace, cursor) {
+export function transportMode(trace, cursor) {
  const write = trace.writes.length > cursor.writes ? trace.writes.at(-1) : null;
  const read = trace.reads.length > cursor.reads ? trace.reads.at(-1) : null;
  cursor.writes = trace.writes.length;
