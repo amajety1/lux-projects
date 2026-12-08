@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ASK_CERAMIC, ASK_MULTI, ASK_SERVICE, ASK_SPECIAL, AUDIT_STAFF, SERVICES, auditStaffChanges, bookingResult, creationFlags, hoursFor, isoWithOffset, openSlots, parsePreference, parts, planVisit, slotAllowed, staffAssignmentChanges, zonedTimeToUtc} from '../lib/scheduling.mjs';
+import {ASK_CERAMIC, ASK_MULTI, ASK_SERVICE, ASK_SPECIAL, AUDIT_STAFF, SERVICES, auditStaffChanges, bookingAction, bookingResult, creationFlags, hoursFor, isoWithOffset, openSlots, parsePreference, parts, planVisit, slotAllowed, staffAssignmentChanges, zonedTimeToUtc} from '../lib/scheduling.mjs';
 import {commitBooking} from '../lib/ghl-booking.mjs';
 
 const now = zonedTimeToUtc(2026, 12, 9, 10, 0); // Wednesday 10:00
@@ -22,6 +22,17 @@ test('New York offsets follow daylight-saving changes', () => {
  assert.equal(isoWithOffset(at(2026, 3, 8, 10, 0)).endsWith('-04:00'), true);
  assert.equal(isoWithOffset(at(2026, 10, 31, 10, 0)).endsWith('-04:00'), true);
  assert.equal(isoWithOffset(at(2026, 11, 1, 10, 0)).endsWith('-05:00'), true);
+});
+
+test('a named day is queried before anyone asks for a clock time', () => {
+ const listed = bookingAction({serviceKey: 'tint', preference: {date: '2026-12-10', minutes: null, flexible: true}, knownPhone: phone, knownEmail: email, now, context: {events: [], exceptions: {}}});
+ assert.equal(listed.type, 'offer');
+ assert.equal(listed.day, true);
+ assert.ok(listed.offers.length > 3);
+ assert.equal(listed.offers.every(slot => slot.date === '2026-12-10'), true);
+ assert.equal(bookingAction({serviceKey: 'tint', preference: {date: '2026-12-10', minutes: null}, knownPhone: phone, knownEmail: email, now, context: null}).type, 'need-calendar');
+ assert.equal(bookingAction({serviceKey: 'tint', preference: null, knownPhone: phone, knownEmail: email, now}).type, 'need-time');
+ assert.equal(parsePreference('can you check availability tmr?', now).date, '2026-12-10');
 });
 
 test('hours are Monday through Saturday, Sunday stays closed, and a date exception wins', () => {

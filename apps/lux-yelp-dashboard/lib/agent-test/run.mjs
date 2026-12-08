@@ -73,7 +73,8 @@ export function bindSessionStore(state) {
  };
 }
 
-function latestState(overlay) {
+function latestState(state) {
+ const overlay = state?.overlay || state || {};
  const notes = Object.values(overlay.notes || {}).flat();
  const parsed = [];
  for (const note of notes) {
@@ -82,7 +83,29 @@ function latestState(overlay) {
   try { parsed.push(JSON.parse(Buffer.from(match[1], 'base64').toString())); }
   catch { /* a malformed session note is omitted from the trace */ }
  }
- return parsed.sort((a, b) => (b.revision || 0) - (a.revision || 0))[0] || null;
+ const noted = parsed.sort((a, b) => (b.revision || 0) - (a.revision || 0))[0] || null;
+ const cached = state?.values?.['lead-state:' + state?.leadId] || null;
+ if (cached?.leadId && (!noted || (cached.revision || 0) >= (noted.revision || 0))) return cached;
+ return noted;
+}
+function availabilityReport(saved) {
+ const item = saved?.schedule?.availability;
+ if (!item) return null;
+ return {
+  queried: !!item.queried,
+  kind: item.kind || '',
+  clarification: item.clarification || '',
+  error: item.error || '',
+  note: item.note || '',
+  searched: item.searched || [],
+  openings: (item.openings || []).map(slot => ({label: slot.label || '', start: slot.start || '', minutes: slot.minutes})),
+  more: !!item.more,
+  partial: !!item.partial,
+  calls: item.calls || [],
+  exception: item.exception || '',
+  timezone: item.timezone || '',
+  at: item.at || '',
+ };
 }
 function understoodFrom(saved) {
  const verified = saved?.verified || {};
@@ -158,7 +181,7 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
    thrown = thrown || (error instanceof Error ? error.message : 'The simulated delivery could not be recorded.');
   }
  }
- const saved = latestState(state.overlay);
+ const saved = latestState(state);
  const schedule = saved?.schedule || null;
  const appointmentId = schedule?.appointment?.id || '';
  const simulatedBooking = isSyntheticId(appointmentId);
@@ -175,6 +198,7 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
   noRealAppointment: true,
   simulatedOutcome: simulatedBooking || writes.some(write => write.purpose === 'appointment-create' && write.disposition === 'simulated'),
   understood: understoodFrom(saved),
+  availability: availabilityReport(saved),
   calendar: calendarReport(reads),
   reads,
   writes,

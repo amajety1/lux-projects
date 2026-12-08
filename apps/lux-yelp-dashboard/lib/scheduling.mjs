@@ -251,7 +251,7 @@ export function parsePreference(text, now) {
  const value = String(text || '').toLowerCase();
  let date = namedDate(value, now);
  const weekday = WEEKDAYS.find(day => new RegExp(`\\b${day}\\b`).test(value));
- const relative = /\btomorrow\b/.test(value) ? 1 : /\btoday\b/.test(value) ? 0 : null;
+ const relative = /\btomorrow\b|\btmr\b/.test(value) ? 1 : /\btoday\b/.test(value) ? 0 : null;
  let minutes = null;
  if (/\bmorning\b/.test(value)) minutes = 9 * 60;
  else if (/\bafternoon\b/.test(value)) minutes = 13 * 60;
@@ -443,7 +443,7 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  const clock = now instanceof Date ? now : new Date(now);
  const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
  const schedule = extra => ({needed: true, booked: false, missing: extra.missing || [], declined: {phone: !!phoneRefused, email: !!emailRefused}, detail: extra.detail, phase: extra.phase, appointment: null, notification: notice, diagnostics: {kind: extra.kind, summary: extra.detail}, configuration: context?.staffChanges || [], mismatches: context?.mismatches || []});
- const step = extra => ({handoff: !!extra.handoff, nextActor: extra.nextActor || 'customer', offers: extra.offers || [], commit: extra.commit || null, appointmentId: '', missing: extra.missing || [], exact: !!extra.exact, serviceName: extra.serviceName || '', purposeLabel: extra.purposeLabel || '', type: extra.type, serviceKey: extra.serviceKey || '', purpose: extra.purpose || '', schedule: schedule(extra)});
+ const step = extra => ({handoff: !!extra.handoff, nextActor: extra.nextActor || 'customer', offers: extra.offers || [], commit: extra.commit || null, appointmentId: '', missing: extra.missing || [], exact: !!extra.exact, day: !!extra.day, serviceName: extra.serviceName || '', purposeLabel: extra.purposeLabel || '', type: extra.type, serviceKey: extra.serviceKey || '', purpose: extra.purpose || '', schedule: schedule(extra)});
  if (contactConflict) return step({type: 'contact-conflict', handoff: true, kind: 'contact-conflict', phase: 'collecting', detail: contactConflict.summary || 'The phone and email match different GoHighLevel contacts. Nothing was merged. No appointment has been booked.'});
  if (ambiguousService) return step({type: 'clarify-service', kind: 'ambiguous-information', phase: 'collecting', detail: 'The requested service is ambiguous. No appointment has been booked.'});
  const service = SERVICES[serviceKey];
@@ -456,7 +456,7 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  if (service.eligibility && !specialConfirmed) return step({type: 'confirm-special', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'ambiguous-information', phase: 'collecting', detail: 'Waiting for confirmation before using the $199 tint calendar. No appointment has been booked.'});
  const selected = chosenOffer(selection, offers);
  const hasTime = !!(preference?.date && Number.isInteger(preference.minutes));
- if (!hasTime && !selected && !preference?.flexible) return step({type: 'need-time', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: `Waiting for a preferred ${purposeLabel} time. No appointment has been booked.`});
+ if (!hasTime && !preference?.date && !selected && !preference?.flexible) return step({type: 'need-time', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: `Waiting for a preferred ${purposeLabel} time. No appointment has been booked.`});
  if (phoneRefused || emailRefused) return step({type: 'contact-declined', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'failed', detail: 'Phone or email was declined. No appointment has been booked.'});
  const missing = [!knownPhone ? 'phone' : '', !knownEmail ? 'email' : ''].filter(Boolean);
  if (missing.length) {
@@ -483,6 +483,11 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  if (exact) {
   const one = labeled([exact]);
   return step({type: 'offer', exact: true, offers: one, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'offering', phase: 'offering', detail: `${one[0].label} is open for a ${service.name} ${purposeLabel}. No appointment has been booked.`});
+ }
+ if (!hasTime && preference?.date) {
+  const daySlots = labeled(slots.filter(slot => slot.date === preference.date).slice(0, 20));
+  if (!daySlots.length) return step({type: 'no-opening', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'failed', detail: 'That day has no opening. No appointment has been booked.'});
+  return step({type: 'offer', exact: false, day: true, offers: daySlots, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'offering', phase: 'offering', detail: `Open ${purposeLabel} times that day: ${daySlots.map(slot => slot.label).join('; ')}. No appointment has been booked.`});
  }
  const sameDay = preference?.date ? slots.filter(slot => slot.date === preference.date) : [];
  const pool = sameDay.length ? sameDay : slots;

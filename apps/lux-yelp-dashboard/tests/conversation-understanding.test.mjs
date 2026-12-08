@@ -84,9 +84,26 @@ test('vehicle wrapping is a vinyl service when the evidence is in the customerâ€
  assert.equal(invented.verified.service, '');
 });
 
+test('an intake form does not become an availability lookup, and a resolved day does', () => {
+ const form = 'Question: What kind of service are you looking for?\nAnswer: Window tint\nQuestion: What is your availability status?\nAnswer: FLEXIBLE';
+ const intake = applyUnderstanding({scheduling: true, availability: {intent: 'browse', service: 'tint', windows: [{date: '2026-12-10'}]}, preference: {date: '2026-12-10', evidence: 'FLEXIBLE'}}, {messages: [{role: 'user', content: form}]});
+ assert.equal(intake.scheduling, false);
+ assert.equal(intake.availability, null);
+ const browse = applyUnderstanding({availability: {intent: 'browse', service: 'tint', windows: [{date: '2026-12-10'}]}}, {messages: [{role: 'user', content: "What's available tomorrow?"}]} );
+ assert.equal(browse.availability.intent, 'browse');
+ assert.equal(browse.availability.windows[0].date, '2026-12-10');
+ assert.equal(browse.scheduling, false);
+});
+
 test('a reply cannot claim a booking or a notification without the tool result', () => {
  assert.equal(replyGuard('Should I book that?', {}), '');
  assert.match(replyGuard("You're booked for Saturday.", {}), /appointment id/);
  assert.equal(replyGuard("You're booked for Saturday.", {appointmentId: 'appt-1'}), '');
  assert.match(replyGuard('I sent you a confirmation text.', {appointmentId: 'appt-1'}), /text or email/);
+ const openings = {kind: 'openings', openings: [{minutes: 9 * 60, label: 'Thursday, December 10 at 9:00 AM'}]};
+ assert.equal(replyGuard('Thursday, December 10 at 9:00 AM is open.', {availability: openings}), '');
+ assert.match(replyGuard('What time would you like?', {availability: openings}), /returned openings/);
+ assert.match(replyGuard('3:30 AM is open.', {availability: openings}), /not in the availability result/);
+ assert.match(replyGuard('There is no availability tomorrow.', {availability: {kind: 'api-error', openings: []}}), /failed lookup/);
+ assert.equal(replyGuard('I checked 2026-12-10 and nothing is open in that window.', {availability: {kind: 'empty', openings: []}}), '');
 });

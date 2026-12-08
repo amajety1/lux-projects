@@ -1,4 +1,4 @@
-import {bookingAction, bookingResult} from '../scheduling.mjs';
+import {SERVICES, bookingAction, bookingResult} from '../scheduling.mjs';
 import {applyUnderstanding, emptyVerified, interpretRequest, parseModelJson, replyGuard, replyRequest, toolResult} from '../conversation-understanding.mjs';
 
 const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
@@ -60,8 +60,18 @@ function continuation(action, extra) {
  if (action.type === 'clarify-offer' && action.offers?.length) return `Which of these times should I use: ${action.offers.map(offer => offer.label).join('; ')}?`;
  if (action.type === 'offer' && action.offers?.length) {
   const times = action.offers.map(offer => offer.label).join('; ');
-  return action.exact ? `${times} is open for a ${action.serviceName} ${action.purposeLabel}. Should I book that?` : `That time isn't open. I can do ${times}. Which works?`;
+  if (action.exact) return `${times} is open for a ${action.serviceName} ${action.purposeLabel}. Should I book that?`;
+  if (action.day) return `These ${action.purposeLabel} times are open: ${times}. Which works?`;
+  return `That time isn't open. I can do ${times}. Which works?`;
  }
+ if (action.type === 'availability' && action.offers?.length) {
+  const times = action.offers.map(offer => offer.label).join('; ');
+  const more = action.schedule?.availability?.more ? ' There are more times if you want them.' : '';
+  return `These times are open: ${times}.${more}`;
+ }
+ if (action.type === 'availability-empty') return `I checked ${windowText(action.schedule?.availability?.searched)} and nothing is open in that window.`;
+ if (action.type === 'availability-error') return "I couldn't read the calendar just now, so I don't know what is open. That is a lookup failure, not a full day.";
+ if (action.type === 'availability-clarify') return action.schedule?.availability?.clarification || 'Which day should I check?';
  if (action.type === 'contact-conflict') return "That phone and email are on two different customer records, so I didn't combine them. Which record should I use?";
  if (action.type === 'calendar-unavailable') return "I can't read the shop calendar right now, so I have not offered a time.";
  return '';
@@ -69,18 +79,19 @@ function continuation(action, extra) {
 async function safeReply(complete, messages, action, extra) {
  const booking = toolResult(action, extra);
  const request = replyRequest({messages, booking, priceDraft: extra.priceDraft || ''});
+ const guard = text => replyGuard(text, {appointmentId: extra.appointmentId || '', availability: booking.availability});
  let reply = '';
  let failure = null;
  try { reply = await readReply(complete, request); }
  catch (error) { failure = classifyReplyFailure(error); }
  if (!failure) {
-  const problem = replyGuard(reply, {appointmentId: extra.appointmentId || ''});
+  const problem = guard(reply);
   if (problem) failure = {kind: 'reply-guard', summary: problem};
  }
  if (failure && failure.kind !== 'timeout') {
   try {
    const rewritten = await readReply(complete, [...request, {role: 'assistant', content: reply || '(empty)'}, {role: 'user', content: `Rewrite the customer reply as one JSON object. ${failure.summary} appointmentId is ${extra.appointmentId || 'absent'}.`}]);
-   const problem = replyGuard(rewritten, {appointmentId: extra.appointmentId || ''});
+   const problem = guard(rewritten);
    if (!problem) return {reply: rewritten, failure: null, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
    reply = rewritten;
    failure = {kind: 'reply-guard', summary: problem};
@@ -105,12 +116,13 @@ function settle(action, result) {
  return {...action, type: settled.schedule?.phase || 'failed', appointmentId: normalized.appointmentId || '', handoff: settled.handoff, nextActor: settled.nextActor, offers: settled.schedule?.booked ? [] : action.offers, schedule: {...settled.schedule, diagnostics: {kind, summary: settled.schedule?.detail || normalized.reason || ''}}};
 }
 
-export async function handleCustomerTurn({complete, draft, pricing, reviewComplete, messages, verified, now, eventFacts, resolveContact, loadSchedule, commit, wantsPrice = false}) {
+export async function handleCustomerTurn({complete, draft, pricing, reviewComplete, messages, verified, now, eventFacts, resolveContact, loadSchedule, loadAvailability, commit, wantsPrice = false}) {
  const clock = now instanceof Date ? now : new Date(now);
  const prior = verified || emptyVerified();
  let understanding;
  try { understanding = applyUnderstanding(parseModelJson(await complete(interpretRequest({messages, verified: prior, now: clock}))), {messages, verified: prior, eventFacts}); }
- catch { understanding = {ok: false, scheduling: false, asksPrice: false, verified: prior, selection: null, phoneCorrected: false, emailCorrected: false, diagnostics: {kind: 'interpretation-failed', summary: 'The conversation interpreter did not return usable JSON.'}, ambiguousContact: false}; }
+ catch { understanding = {ok: false, scheduling: false, asksPrice: false, verified: prior, selection: null, availability: null, phoneCorrected: false, emailCorrected: false, diagnostics: {kind: 'interpretation-failed', summary: 'The conversation interpreter did not return usable JSON.'}, ambiguousContact: false}; }
+ if (understanding.ok && understanding.availability?.intent === 'browse' && !understanding.selection) return answerAvailability({complete, draft, pricing, reviewComplete, messages, understanding, prior, clock, loadAvailability, wantsPrice});
  const linked = await resolveContact({verified: understanding.verified, displayName: understanding.verified.name, replacePhone: understanding.phoneCorrected, replaceEmail: understanding.emailCorrected, previousPhone: prior.phone || '', previousEmail: prior.email || ''});
  const conflict = linked.conflict ? {summary: `${linked.conflict.reason} Nothing was merged. No appointment has been booked.`, ...linked.conflict} : null;
  const knownPhone = understanding.verified.phone || '';
@@ -149,6 +161,29 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  const reply = await safeReply(complete, messages, action, {knownPhone, knownEmail, phoneRefused: understanding.verified.phoneRefused, emailRefused: understanding.verified.emailRefused, priceDraft, appointmentId: action.appointmentId || '', purpose: action.purposeLabel || ''});
  recordReplyFailure(action, reply);
  return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule?.diagnostics || understanding.diagnostics, scheduling: true};
+}
+function windowText(windows) {
+ return (windows || []).map(item => item.date).filter(Boolean).join(', ') || 'that window';
+}
+function availabilitySchedule(result, detail) {
+ return {needed: true, booked: false, phase: 'browsing', detail, diagnostics: {kind: result.kind || 'availability', summary: detail}, missing: [], declined: {phone: false, email: false}, appointment: null, notification: notice, availability: {queried: !!result.queried, kind: result.kind || '', clarification: result.clarification || '', error: result.error || '', note: result.note || '', searched: result.searched || [], openings: (result.openings || []).map(item => ({label: item.label, start: item.start, minutes: item.minutes})), more: !!result.more, partial: !!result.partial, calls: result.calls || [], exception: result.exception || '', timezone: result.timezone || 'America/New_York', at: result.at || ''}};
+}
+async function answerAvailability({complete, draft, pricing, reviewComplete, messages, understanding, prior, clock, loadAvailability, wantsPrice}) {
+ if (typeof loadAvailability !== 'function') throw Error('Availability lookup is not configured');
+ let result;
+ try { result = await loadAvailability({query: understanding.availability, saved: prior.availabilityCache || null, savedService: understanding.verified.service || prior.service || '', now: clock}); }
+ catch (error) { result = {ok: false, queried: true, kind: 'api-error', error: error instanceof Error ? error.message : 'Calendar read failed', openings: [], calls: [], searched: [], timezone: 'America/New_York', at: new Date().toISOString()}; }
+ if (result.query?.service) understanding.verified.service = result.query.service;
+ if (result.query && (result.all || result.fromCache)) understanding.verified.availabilityCache = {query: result.query, openings: result.all || [], shown: result.shown || 0, partial: !!result.partial, exception: result.exception || ''};
+ if (result.openings?.length) understanding.verified.offers = result.openings.map(item => ({start: item.start, end: item.end, label: item.label, date: item.date, minutes: item.minutes}));
+ const type = result.kind === 'clarify' ? 'availability-clarify' : result.kind === 'api-error' ? 'availability-error' : result.kind === 'empty' ? 'availability-empty' : 'availability';
+ const service = SERVICES[result.query?.service];
+ const detail = result.clarification || result.error || (result.openings?.length ? `Open times: ${result.openings.map(item => item.label).join('; ')}.` : `Nothing is open in ${windowText(result.searched)}.`);
+ const action = {type, handoff: false, nextActor: 'customer', offers: result.openings || [], missing: [], serviceName: service?.name || '', purposeLabel: result.query?.purpose === 'consultation' ? 'consultation' : 'drop-off', schedule: availabilitySchedule(result, detail)};
+ const priceDraft = understanding.asksPrice || wantsPrice ? await approvedPrice(draft, {messages, pricing, complete, reviewComplete}) : '';
+ const reply = await safeReply(complete, messages, action, {knownPhone: understanding.verified.phone || '', knownEmail: understanding.verified.email || '', priceDraft, appointmentId: ''});
+ recordReplyFailure(action, reply);
+ return {useDraft: false, availabilityOnly: true, contact: null, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule.diagnostics, scheduling: false};
 }
 function recordReplyFailure(action, reply) {
  if (!reply?.failure || !action?.schedule) return;

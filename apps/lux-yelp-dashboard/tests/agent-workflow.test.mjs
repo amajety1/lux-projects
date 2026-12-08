@@ -50,6 +50,10 @@ function mockScheduleReply(messages){
  if(booking.type==='confirm-special')return {reply:'Do you want the $199 tint special, or regular window tint?'};
  if(booking.type==='clarify-service')return {reply:'Do you want ceramic coating or window tint?'};
  if(booking.type==='contact-declined')return {reply:'No problem. The shop will finish scheduling this.'};
+ if(booking.type==='availability'&&booking.offers?.length)return {reply:withPrice(`These times are open: ${booking.offers.map(offer=>offer.label).join('; ')}.${booking.availability?.more?' There are more times if you want them.':''}`)};
+ if(booking.type==='availability-empty')return {reply:`I checked ${(booking.availability?.searched||[]).map(item=>item.date).join(', ')||'that window'} and nothing is open in that window.`};
+ if(booking.type==='availability-error')return {reply:"I couldn't read the calendar just now, so I don't know what is open. That is a lookup failure, not a full day."};
+ if(booking.type==='availability-clarify')return {reply:booking.availability?.clarification||'Which day should I check?'};
  if(booking.type==='offer'&&booking.exact)return {reply:withPrice(`${booking.offers[0].label} is open for a ${booking.service} ${booking.purpose}. Should I book that?`)};
  if(booking.type==='offer')return {reply:withPrice(`That time isn't open. I can do ${booking.offers.map(offer=>offer.label).join('; ')}. Which works?`)};
  if(booking.type==='no-opening')return {reply:"I don't have an opening in the next four weeks for that."};
@@ -86,7 +90,7 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
    const row={id:'appt-'+control.posts,...body,appointmentStatus:'confirmed'};(control.appointments||=[]).push(row);control.events=[...(control.events||[]),{id:row.id,calendarId:body.calendarId,contactId:body.contactId,startTime:body.startTime,endTime:body.endTime,appointmentStatus:'confirmed',description:body.description}];return row;
   }
   if(path.startsWith('/calendars/events'))return {events:control.events||[]};
-  if(path.includes('/free-slots'))return {};
+  if(path.includes('/free-slots')){if(control.freeError)throw control.freeError;return control.freeSlots||{};}
   if(path.includes('/calendars/schedules/search')){if(control.scheduleError)throw control.scheduleError;return {schedules:[{calendarIds:[],rules:control.scheduleRules||[]}]};}
   if(method==='GET'&&/^\/calendars\/[^/?]+$/.test(path.split('?')[0])){const id=decodeURIComponent(path.split('?')[0].split('/')[2]);const shared=id===SERVICES.tint.calendarId||id===SERVICES.tintSpecial.calendarId?'tint-staff':'staff-'+id;return {calendar:{id,teamMembers:[{userId:shared}]}};}
   throw Error('Unexpected API call '+path);
@@ -705,4 +709,76 @@ test('a failed hours lookup does not confirm a booking, and the two errors stay 
  assert.doesNotMatch(reply,/\bbooked\b|\breserved\b|all set/i);
  assert.match(reply,/have not offered a time/);
  assert.equal(x.control.posts||0,0);
+});
+function slotStamp(date, hour, minute){return `${date}T${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}:00-05:00`;}
+function tintDay(date){const slots=[];for(let hour=9;hour<=16;hour++)for(const minute of [0,30])slots.push(slotStamp(date,hour,minute));return {[date]:{slots}};}
+test('availability is read without a contact, and booking still waits for a choice and details',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const x=setup({now:()=>clock});
+ x.control.freeSlots=tintDay('2026-12-10');
+ x.control.interpret=async messages=>{
+  const latest=JSON.parse(messages.at(-1).content).conversation.filter(message=>message.role==='user').at(-1).content;
+  if(/show me the rest/i.test(latest))return JSON.stringify({availability:{intent:'browse',service:'tint',showMore:true}});
+  if(/ceramic coating instead/i.test(latest))return JSON.stringify({availability:{intent:'browse',service:'ceramic',windows:[{date:'2026-12-11'}]}});
+  if(/book the 9:00/i.test(latest)&&/703-555-0100/i.test(latest))return JSON.stringify({scheduling:true,availability:{intent:'book'},service:{key:'tint',evidence:'window tint'},selection:{accept:true,time:'09:00',evidence:'9:00'},phone:{value:'703-555-0100',whose:'customer',evidence:'703-555-0100'},email:{value:'jeff@example.com',whose:'customer',evidence:'jeff@example.com'}});
+  if(/book the 9:00/i.test(latest))return JSON.stringify({scheduling:true,availability:{intent:'book'},service:{key:'tint',evidence:'window tint'},selection:{accept:true,time:'09:00',evidence:'9:00'}});
+  if(/tomorrow/i.test(latest))return JSON.stringify({availability:{intent:'browse',service:'tint',windows:[{date:'2026-12-10'}]}});
+  return JSON.stringify(mockInterpret(messages));
+ };
+ const asked=await x.w.prepare({...event,eventId:'avail-tomorrow',text:"What's available tomorrow for window tint?"});
+ const first=JSON.parse(asked.plan_json).reply;
+ assert.match(first,/9:00 AM/);
+ assert.doesNotMatch(first,/what time would you like/i);
+ assert.equal(x.contacts.length,0);
+ assert.equal(x.notes.length,0);
+ assert.equal(x.control.posts||0,0);
+ assert.equal(x.apiLog.some(call=>call.method==='POST'&&call.path==='/contacts/'),false);
+ const slotCalls=x.apiLog.filter(call=>String(call.path).includes('/free-slots'));
+ assert.equal(slotCalls.length,1);
+ assert.ok(slotCalls[0].path.includes(SERVICES.tint.calendarId));
+ assert.equal(x.apiLog.some(call=>String(call.path).includes(SERVICES.ceramic.calendarId)),false);
+ assert.ok(x.apiLog.some(call=>String(call.path).includes('/calendars/events')&&String(call.path).includes(SERVICES.tint.calendarId)));
+ assert.ok(x.apiLog.some(call=>String(call.path).includes('/calendars/events')&&String(call.path).includes(SERVICES.tintSpecial.calendarId)));
+ const held=await x.w.prepare({...event,eventId:'avail-book',text:'Book the 9:00 one.'});
+ assert.match(JSON.parse(held.plan_json).reply,/phone number and email/i);
+ assert.equal(x.control.posts||0,0);
+ const booked=await x.w.prepare({...event,eventId:'avail-details',text:'Book the 9:00 one. My number is 703-555-0100 and my email is jeff@example.com. Window tint.'});
+ assert.match(JSON.parse(booked.plan_json).reply,/You're booked/);
+ assert.equal(x.control.posts,1);
+ assert.equal(x.control.appointments[0].calendarId,SERVICES.tint.calendarId);
+ const paging=setup({now:()=>clock});
+ paging.control.freeSlots=tintDay('2026-12-10');
+ paging.control.interpret=async messages=>{
+  const latest=JSON.parse(messages.at(-1).content).conversation.filter(message=>message.role==='user').at(-1).content;
+  if(/show me the rest/i.test(latest))return JSON.stringify({availability:{intent:'browse',service:'tint',showMore:true}});
+  return JSON.stringify({availability:{intent:'browse',service:'tint',windows:[{date:'2026-12-10'}]}});
+ };
+ await paging.w.prepare({...event,eventId:'page-1',text:"What's available tomorrow for window tint?"});
+ const beforeMore=paging.apiLog.length;
+ const more=await paging.w.prepare({...event,eventId:'page-2',text:'Show me the rest of the times.'});
+ assert.match(JSON.parse(more.plan_json).reply,/3:00 PM|3:30 PM|4:00 PM/);
+ assert.equal(paging.apiLog.length,beforeMore+1);
+ assert.equal(paging.contacts.length,0);
+ assert.equal(paging.notes.length,0);
+ const missed=setup({now:()=>clock});
+ missed.control.interpret=async()=>JSON.stringify({availability:{intent:'browse',windows:[{date:'2026-12-10'}]}});
+ const clarify=await missed.w.prepare({...event,eventId:'avail-which',text:'What is open tomorrow?'});
+ assert.match(JSON.parse(clarify.plan_json).reply,/Which service should I check/);
+ assert.equal(missed.apiLog.some(call=>String(call.path).includes('/free-slots')),false);
+ assert.equal(missed.contacts.length,0);
+ const failed=setup({now:()=>clock});
+ failed.control.freeError=Error('GHL GET /calendars/KRLkzmUTThE1vuwKljhB/free-slots returned 500');
+ failed.control.interpret=async()=>JSON.stringify({availability:{intent:'browse',service:'tint',windows:[{date:'2026-12-10'}]}});
+ const broken=await failed.w.prepare({...event,eventId:'avail-down',text:'What is open tomorrow for window tint?'});
+ const brokenReply=JSON.parse(broken.plan_json).reply;
+ assert.match(brokenReply,/lookup failure/);
+ assert.doesNotMatch(brokenReply,/nothing is open|no availability/i);
+ assert.equal(failed.snapshots.at(-1).schedule.availability.kind,'api-error');
+ const empty=setup({now:()=>clock});
+ empty.control.freeSlots={'2026-12-10':{slots:[]}};
+ empty.control.interpret=async()=>JSON.stringify({availability:{intent:'browse',service:'tint',windows:[{date:'2026-12-10'}]}});
+ const none=await empty.w.prepare({...event,eventId:'avail-none',text:'What is open tomorrow for window tint?'});
+ assert.match(JSON.parse(none.plan_json).reply,/2026-12-10/);
+ assert.equal(empty.snapshots.at(-1).schedule.availability.kind,'empty');
+ assert.equal(empty.contacts.length,0);
 });

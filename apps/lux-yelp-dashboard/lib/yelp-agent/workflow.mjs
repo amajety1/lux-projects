@@ -6,6 +6,7 @@ import {blocksAuthorization,foldOlderEvents,isNewerThan} from './turn-order.mjs'
 import {obligationFor} from '../yelp-follow-up.mjs';
 import {asksPrice, contactPatch, createContactBody, extractVerifiedContact, formatEmail, formatPhone, isPlaceholderContact, relayEmail} from '../customer-contact.mjs';
 import {commitBooking, loadLiveSchedule} from '../ghl-booking.mjs';
+import {readAvailability} from '../availability.mjs';
 import {linkDecision} from '../contact-link.mjs';
 import {migrateVerified} from '../conversation-understanding.mjs';
 import {handleCustomerTurn} from './customer-turn.mjs';
@@ -104,6 +105,12 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   }finally{for(const key of held)await store.release(key,owner);}
  }
  function rememberIdentity(s,c){
+  if(!c){
+   s.yelpLeadId=s.leadId;
+   s.identity=s.identity||{display:s.verified?.name?.display||'',firstName:s.verified?.name?.firstName||'',lastName:s.verified?.name?.lastName||'',phone:s.verified?.phone||'',email:s.verified?.email||''};
+   s.identityConflicts=s.identityConflicts||[];
+   return;
+  }
   const placeholder=isPlaceholderContact(c,s.leadId||'');
   s.yelpLeadId=s.leadId;
   s.identity={display:(!placeholder&&textName(c))||s.verified?.name?.display||s.identity?.display||'',firstName:(!placeholder&&textOf(c.firstName))||s.verified?.name?.firstName||s.identity?.firstName||'',lastName:placeholder?(s.verified?.name?.lastName||''):textOf(c.lastName),phone:formatPhone(c.phone)||s.verified?.phone||s.identity?.phone||'',email:formatEmail(c.email)||relayEmail(c.email)||s.verified?.email||s.identity?.email||''};
@@ -121,6 +128,30 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   // The pause tag is the durable explicit stop. A stored humanOwned flag or
   // lux-yelp-human tag is an old manual-reply hold and does not survive this read.
   s.paused=c.tags.includes('lux-yelp-paused');s.humanOwned=false;return s;
+ }
+ async function readCached(lead){
+  const cached=await store.get('lead-state:'+lead);
+  if(!cached||cached.leadId!==lead||!Array.isArray(cached.messages)||!Array.isArray(cached.processedEventIds))return null;
+  cached.verified=migrateVerified(cached);
+  return cached;
+ }
+ async function openLead(lead,c){
+  const cached=await readCached(lead);
+  const noted=c?await readState(c,lead):null;
+  const chosen=cached&&(!noted||(cached.revision||0)>=(noted.revision||0))?cached:(noted||{revision:0,leadId:lead,messages:[],processedEventIds:[],verified:migrateVerified(null)});
+  if(c?.tags?.includes('lux-yelp-stop'))chosen.stopped=true;
+  chosen.paused=!!c?.tags?.includes('lux-yelp-paused');
+  chosen.humanOwned=false;
+  return chosen;
+ }
+ async function loadJob(j){
+  if(!j.contactId){
+   const s=await readCached(j.leadId);
+   if(!s)throw Error('Lead state mismatch');
+   return {c:null,s};
+  }
+  const c=await loadStoredContact(j);
+  return {c,s:await openLead(j.leadId,c)};
  }
  async function migrateAccidentalHold(c){
   if(!c?.tags?.includes('lux-yelp-human'))return;
@@ -141,7 +172,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
   }
   return store.acquire(lock,key);
  }
- async function save(c,s){s.revision++;await api(`/contacts/${c.id}/notes`,'POST',{title:'Yelp responder — processing state',body:statePrefix+Buffer.from(JSON.stringify(s)).toString('base64')});}
+ async function save(c,s,options={}){s.revision++;await store.set('lead-state:'+s.leadId,structuredClone(s));if(options.contact!==false&&c?.id)await api(`/contacts/${c.id}/notes`,'POST',{title:'Yelp responder — processing state',body:statePrefix+Buffer.from(JSON.stringify(s)).toString('base64')});}
  async function snapshot(j,s,status){const identity=s.identity||{};const name=[identity.firstName,identity.lastName].filter(Boolean).join(' ')||identity.display||'Yelp customer';const label=s.schedule?.booked?'Appointment booked':s.schedule?.phase==='uncertain'?'Booking unconfirmed':s.schedule?.phase==='failed'?'Scheduling failed':s.schedule?.needed?'Needs to schedule':status;await store.snapshot({id:'yelp:'+j.leadId,leadId:j.leadId,yelpLeadId:j.leadId,contactId:j.contactId,customerName:identity.display||name,name,source:j.leadId===DUMMY?'test':'live',email:identity.email||'',phone:identity.phone||'',schedule:s.schedule||null,identityConflicts:s.identityConflicts||[],status:label,updated:now(),messages:s.messages,events:s.processedEventIds.length,pending:!!s.pending});}
  async function listIncoming(lead){return store.listIncoming?await store.listIncoming(lead):[];}
  async function alert(j,s,reason,draft=''){
@@ -165,7 +196,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    const eventFacts={displayName:opened.displayName,phone:opened.phoneSource==='yelp-relay'?'':opened.phone,email:opened.emailSource==='yelp-relay'?'':opened.email};
    const tagged=await searchContacts([{field:'tags',operator:'eq',value:tag(e.leadId)}]);
    if(tagged.length>1)throw Error('Ambiguous lead contact');
-   c=tagged[0]||null;s=c?await readState(c,e.leadId):{revision:0,leadId:e.leadId,messages:[],processedEventIds:[],verified:migrateVerified(null)};if(c)j.contactId=c.id;
+   c=tagged[0]||null;s=await openLead(e.leadId,c);if(c)j.contactId=c.id;
    if(s.processedEventIds.includes(e.eventId)){
     j.phase='suppressed';await store.set(key,j);await store.release(lock,key);return response(j);
    }
@@ -198,15 +229,15 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
-   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:()=>loadLiveSchedule(api,new Date(now())),commit:request=>commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id},now:new Date(now())})});
-   c=turn.contact||c;j.contactId=c.id;s.verified=turn.verified||s.verified;
+   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:()=>loadLiveSchedule(api,new Date(now())),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:request=>commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id},now:new Date(now())})});
+   c=turn.contact||c;j.availabilityOnly=!!turn.availabilityOnly;if(!c&&!j.availabilityOnly)throw Error('Lead contact not found yet');j.contactId=c?.id||'';s.verified=turn.verified||s.verified;
    s.contact={phoneDeclined:!!s.verified.phoneRefused,emailDeclined:!!s.verified.emailRefused,askedPhone:!!(s.verified.phone||s.verified.phoneRefused),askedEmail:!!(s.verified.email||s.verified.emailRefused)};
    s.scheduling={service:s.verified.service||'',preference:s.verified.preference||null,offers:s.verified.offers||[],specialConfirmed:!!s.verified.specialConfirmed};
    if(turn.schedule&&!(s.schedule?.booked&&s.schedule.appointment?.id&&!turn.schedule.booked))s.schedule={...turn.schedule,at:now()};
    rememberIdentity(s,c);
-   if(c.identityConflicts?.some(item=>item.field==='phone'||item.field==='email')&&s.schedule&&!/was not replaced|Nothing was merged/.test(s.schedule.detail||''))s.schedule.detail+=' A different phone or email was not replaced on this customer.';
+   if(c?.identityConflicts?.some(item=>item.field==='phone'||item.field==='email')&&s.schedule&&!/was not replaced|Nothing was merged/.test(s.schedule.detail||''))s.schedule.detail+=' A different phone or email was not replaced on this customer.';
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
-   await save(c,s);await store.set(key,j);await snapshot(j,s,'Preparing reply');
+   await save(c,s,{contact:!j.availabilityOnly});await store.set(key,j);await snapshot(j,s,'Preparing reply');
    const result=turn.useDraft?await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete}):turn.result;j.result=result;
    const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
@@ -216,15 +247,15 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     // A handoff answers this turn only. It does not pause the next customer message.
     // The dashboard acknowledgement is the primary handoff receipt. GHL task
     // creation is additional visibility; failure cannot turn a hold into a reply.
-    try{const task=await api(`/contacts/${c.id}/tasks`,'POST',{title:(mode==='test'?'[DUMMY TEST] ':'')+'Yelp conversation needs your reply',body:`Lead ${e.leadId}. ${candidate?.handoffReason||result.reason||'Draft needs review'}. Open the Lux Yelp inbox.`,dueDate:now(),completed:false,assignedTo:OWNER});j.taskId=task.task?.id||null;}catch{j.taskError=true;}
+    if(c?.id&&!j.availabilityOnly){try{const task=await api(`/contacts/${c.id}/tasks`,'POST',{title:(mode==='test'?'[DUMMY TEST] ':'')+'Yelp conversation needs your reply',body:`Lead ${e.leadId}. ${candidate?.handoffReason||result.reason||'Draft needs review'}. Open the Lux Yelp inbox.`,dueDate:now(),completed:false,assignedTo:OWNER});j.taskId=task.task?.id||null;}catch{j.taskError=true;}}
     j.phase=approved&&candidate.reply.trim()?'ready':'handoff';
    }else j.phase='ready';
    if(j.phase==='ready'){
     j.reply=candidate.reply;j.obligation=obligationFor({nextActor:candidate.nextActor,handoff:!!candidate.handoff,text:candidate.reply}).obligation;j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
    }else{s.processedEventIds.push(e.eventId);delete s.pending;}
-   await save(c,s);
+   await save(c,s,{contact:!j.availabilityOnly});
    // A manual reply may have cancelled this draft while it was being written.
-   if(!await store.completeDraft(key,j)){delete s.pending;await save(c,s);await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
+   if(!await store.completeDraft(key,j)){delete s.pending;await save(c,s,{contact:!j.availabilityOnly});await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
    await snapshot(j,s,j.phase==='stopped'?'Opted out':j.attentionDelivered?'Human follow-up':'Ready to reply');
    if(j.phase!=='ready')await store.release(lock,key);return response(j);
   }catch(error){
@@ -242,7 +273,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
  async function authorize(key,{inspect=false}={}){
   const j=await store.get(key);if(!j||j.phase!=='ready'||j.fingerprint!==source)return suppressed(j?.leadId||'','Draft is not ready to send');
   if(mode==='test'&&j.leadId!==DUMMY)throw Error('Non-dummy send blocked');
-  const c=await loadStoredContact(j),s=await readState(c,j.leadId),q=await store.attention(j.leadId);
+  const {c,s}=await loadJob(j),q=await store.attention(j.leadId);
   const incoming=await listIncoming(j.leadId);
   const currentEvent=incoming.find(ev=>ev.eventId===j.eventId)||{eventId:j.eventId,at:j.eventAt,receivedAt:j.receivedAt||j.created};
   const unseen=[];
@@ -251,17 +282,17 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    const other=await store.get('agent-job:'+hash(JSON.stringify([BUSINESS,j.leadId,ev.eventId])));
    if(blocksAuthorization(ev,currentEvent,{messages:s.messages,jobs:other?[other]:[]}))unseen.push(ev);
   }
-  if(inspect)return {inspectionOnly:true,customerMessagesSent:0,phase:j.phase,contactId:c.id,pending:s.pending||null,stopped:!!s.stopped,humanOwned:!!s.humanOwned,attention: q||null,unhandledEvents:unseen.map(e=>e.eventId),candidate:j.result?.candidate,review:j.result?.attempts?.at(-1)?.review};
+  if(inspect)return {inspectionOnly:true,customerMessagesSent:0,phase:j.phase,contactId:c?.id||'',pending:s.pending||null,stopped:!!s.stopped,humanOwned:!!s.humanOwned,attention: q||null,unhandledEvents:unseen.map(e=>e.eventId),candidate:j.result?.candidate,review:j.result?.attempts?.at(-1)?.review};
   if(unseen.length){
    for(const e of unseen)if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:e.receivedAt});
    await alert(j,s,'Another customer message arrived while this reply was being prepared. This draft was cancelled. The newer message can still get its own automatic reply.',j.reply);
-   await save(c,s);await snapshot(j,s,'Human follow-up');
+   await save(c,s,{contact:!j.availabilityOnly});await snapshot(j,s,'Human follow-up');
    j.phase='held';await store.set(key,j);await store.release('agent-lock:'+j.leadId,key);return suppressed(j.leadId,'Stale draft cancelled');
   }
   const olderLate=incoming.filter(ev=>ev.eventId!==j.eventId&&!s.messages.some(m=>m.eventId===ev.eventId)&&!isNewerThan(ev,currentEvent,s.messages));
   if(olderLate.length){
    for(const ev of olderLate){s.messages.push({role:'user',content:ev.text,eventId:ev.eventId,at:ev.at||ev.receivedAt||''});if(!s.processedEventIds.includes(ev.eventId))s.processedEventIds.push(ev.eventId);}
-   await save(c,s);
+   await save(c,s,{contact:!j.availabilityOnly});
   }
   const claimedThisDraft=q?.status==='claimed'&&q.owner&&q.automationEventId===j.eventId;
   if(s.stopped||s.paused||isExplicitPause(q)||s.processedEventIds.includes(j.eventId)||s.pending?.agentJob!==key||s.pending?.replyHash!==hash(j.reply)||claimedThisDraft){
@@ -272,13 +303,13 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
  }
  async function finish(input){
   const key='agent-job:'+hash(JSON.stringify([BUSINESS,input.leadId,input.eventId])),j=await store.get(key);
-  if(!j||j.contactId!==input.contactId||input.reply!==j.reply||!(input.yelpSuccess===true||input.yelpMessageId))throw Error('Yelp send receipt does not match the staged reply');
+  if(!j||String(j.contactId||'')!==String(input.contactId||'')||input.reply!==j.reply||!(input.yelpSuccess===true||input.yelpMessageId))throw Error('Yelp send receipt does not match the staged reply');
   if(j.phase==='sent')return {recorded:true,duplicate:true};if(j.phase!=='sending')throw Error('Send was not authorized');
-  const c=await loadStoredContact(j),s=await readState(c,j.leadId);
+  const {c,s}=await loadJob(j);
   if(!s.processedEventIds.includes(j.eventId)){
    if(s.pending?.agentJob!==key)throw Error('Pending receipt mismatch');
    s.messages.push({role:'assistant',content:j.reply,at:now(),eventId:'reply:'+j.eventId});s.processedEventIds.push(j.eventId);delete s.pending;
-   s.lastYelpReceipt={success:true,eventId:j.eventId,...(input.yelpMessageId?{messageId:input.yelpMessageId}:{}),agentVersion:VERSION};await save(c,s);
+   s.lastYelpReceipt={success:true,eventId:j.eventId,...(input.yelpMessageId?{messageId:input.yelpMessageId}:{}),agentVersion:VERSION};await save(c,s,{contact:!j.availabilityOnly});
   }
   j.phase='sent';j.sentAt=now();await store.set(key,j);await snapshot(j,s,'Replied');
   if(!s.humanOwned&&store.resolvePassiveNotice)await store.resolvePassiveNotice(j.leadId,j.eventId);
