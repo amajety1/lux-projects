@@ -23,7 +23,7 @@ function harness({replay}={}){
   sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},
   fetch:async(url,opts)=>{
    requests.push({url,body:JSON.parse(opts.body)});
-   return {status:200,ok:true,json:async()=>({result:{status:'awaiting_human_review',candidate:{reply:'Test reply only',handoff:false}},version:'test-version',elapsedMs:12})};
+   return {status:200,ok:true,json:async()=>({sessionId:'ats'+'a'.repeat(24),reply:'Test reply only',result:{status:'awaiting_human_review',candidate:{reply:'Test reply only',handoff:false}},version:'test-version',elapsedMs:12,mode:'blocked',writes:[],reads:[],calendar:{queried:false,calls:[]},understood:{},delivery:{yelp:'not-sent',followUpScheduled:false},noRealAppointment:true})};
   },
   setTimeout,clearTimeout
  });
@@ -44,17 +44,22 @@ test('inbox replay auto-starts the customer form on the test page',async()=>{
  assert.equal(p.store.has('lux-agent-replay'),false);
  assert.match(p.get('replayBanner').textContent,/Form Customer/);
  assert.equal(p.requests.length,1);
- assert.deepEqual(p.requests[0].body.messages,[{role:'user',content:formText}]);
- assert.equal(p.get('retry').classList.contains('ready'),true);
+ assert.deepEqual(p.requests[0].body,{op:'turn',sessionId:'',mode:'simulated',outcome:'success',text:formText,label:'Form Customer'});
 });
 
-test('Try this inquiry again reuses the same seed form without sending to Yelp',async()=>{
- const p=harness({replay:{source:'inbox',customerLabel:'Form Customer',content:formText}});
+const ready='Question: What is your location postcode? Answer: 20646\n\nQuestion: What is your availability status? Answer: Specific dates\n\nQuestion: What are your availability dates? Answer: tomorrow at 10:00\n\nQuestion: What kind of service are you looking for? Answer: window tint\n\nQuestion: Any additional information? Answer: I want window tint tomorrow at 10:00. My phone is 202-555-0134 and email is pat@example.com.\n\nQuestion: What kind of car do you have? Answer: Honda\n\nQuestion: What model and year is your vehicle? Answer: Civic 2022';
+
+test('Send form posts the prefilled Yelp request, and start over clears that session',async()=>{
+ const p=harness();
+ p.get('intake').onsubmit({preventDefault(){}});
  await p.settle(1);
- p.get('retry').onclick();
+ assert.equal(p.requests.length,1);
+ assert.deepEqual(p.requests[0].body,{op:'turn',sessionId:'',mode:'simulated',outcome:'success',text:ready,label:''});
+ assert.equal(p.get('intake').hidden,true);
+ assert.equal(p.get('chat').hidden,false);
+ p.get('restart').onclick();
  await p.settle(2);
- assert.equal(p.requests.length,2);
- assert.deepEqual(p.requests[1].body.messages,[{role:'user',content:formText}]);
- assert.match(p.get('replayBanner').textContent,/Trying again for Form Customer/);
+ assert.deepEqual(p.requests[1].body,{op:'reset',sessionId:'ats'+'a'.repeat(24)});
+ assert.equal(p.get('intake').hidden,false);
  assert.equal(p.requests.every(r=>r.url==='/api/agent-preview'),true);
 });
