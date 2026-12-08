@@ -87,7 +87,7 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
   }
   if(path.startsWith('/calendars/events'))return {events:control.events||[]};
   if(path.includes('/free-slots'))return {};
-  if(path.includes('/schedule'))return {rules:control.scheduleRules||[]};
+  if(path.includes('/calendars/schedules/search')){if(control.scheduleError)throw control.scheduleError;return {schedules:[{calendarIds:[],rules:control.scheduleRules||[]}]};}
   if(method==='GET'&&/^\/calendars\/[^/?]+$/.test(path.split('?')[0])){const id=decodeURIComponent(path.split('?')[0].split('/')[2]);const shared=id===SERVICES.tint.calendarId||id===SERVICES.tintSpecial.calendarId?'tint-staff':'staff-'+id;return {calendar:{id,teamMembers:[{userId:shared}]}};}
   throw Error('Unexpected API call '+path);
  };
@@ -637,8 +637,9 @@ test('the RAV4 wrapping reply keeps the OpenAI rejection instead of an empty rep
  assert.match(reply,/consultation/i);
  assert.doesNotMatch(reply,/person at the shop will check the calendar/i);
  assert.doesNotMatch(x.snapshots.at(-1).schedule.detail,/The reply was empty/);
- assert.equal(x.snapshots.at(-1).schedule.diagnostics.kind,'api-rejection');
- assert.match(x.snapshots.at(-1).schedule.diagnostics.summary, /word 'json'/);
+ assert.equal(x.snapshots.at(-1).schedule.diagnostics.kind,'missing-information');
+ assert.equal(x.snapshots.at(-1).schedule.replyFailure.kind,'api-rejection');
+ assert.match(x.snapshots.at(-1).schedule.replyFailure.summary, /word 'json'/);
  assert.doesNotMatch(x.snapshots.at(-1).schedule.detail,/Waiting for the service to schedule/);
  assert.equal(x.apiLog.some(call=>String(call.path).includes('/calendars/')),false);
  assert.equal(x.control.posts||0,0);
@@ -681,7 +682,27 @@ test('the RAV4 conversation collects the vinyl consultation and then reads avail
  assert.match(reply,/Should I book that/);
  assert.doesNotMatch(reply,/person at the shop will check the calendar/i);
  assert.ok(x.apiLog.some(call=>call.path==='/calendars/waPlu1khCOL0Slmsgx4R'));
- assert.ok(x.apiLog.some(call=>call.path==='/calendars/waPlu1khCOL0Slmsgx4R/schedule'));
+ assert.ok(x.apiLog.some(call=>call.path.startsWith('/calendars/schedules/search')&&call.path.includes('waPlu1khCOL0Slmsgx4R')));
  assert.equal(x.apiLog.some(call=>call.method==='POST'&&String(call.path).includes('/appointments')),false);
+ assert.equal(x.control.posts||0,0);
+});
+test('a failed hours lookup does not confirm a booking, and the two errors stay separate',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const iam=new Error('GHL GET /calendars/schedules/search returned 401');
+ iam.status=401;
+ iam.ghlMessage='This route is not yet supported by the IAM Service. Please update your IAM config.';
+ const x=setup({now:()=>clock});
+ x.control.scheduleError=iam;
+ x.control.replyModel=async()=>JSON.stringify({reply:"You're booked for Saturday."});
+ const turned=await x.w.prepare({...event,eventId:'hours',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ const reply=JSON.parse(turned.plan_json).reply;
+ const schedule=x.snapshots.at(-1).schedule;
+ assert.equal(schedule.diagnostics.kind,'ghl-error');
+ assert.match(schedule.detail,/not yet supported by the IAM/);
+ assert.doesNotMatch(schedule.detail,/needs calendars\.readonly/);
+ assert.equal(schedule.replyFailure.kind,'reply-guard');
+ assert.match(schedule.replyFailure.summary,/appointment id/);
+ assert.doesNotMatch(reply,/\bbooked\b|\breserved\b|all set/i);
+ assert.match(reply,/have not offered a time/);
  assert.equal(x.control.posts||0,0);
 });

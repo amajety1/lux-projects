@@ -6,8 +6,23 @@ const REQUIRED = ['calendars.readonly', 'calendars/events.readonly', 'calendars/
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 function statusOf(error) {
- const match = String(error?.message || error).match(/\b(401|403|404)\b/);
+ if (Number.isInteger(error?.status)) return error.status;
+ const match = String(error?.message || error).match(/returned (\d{3})\b/);
  return match ? +match[1] : 0;
+}
+export function scopeAdvice(error, scope) {
+ const status = statusOf(error);
+ const message = String(error?.ghlMessage || '');
+ if (/not yet supported by the IAM/i.test(message) || /invalid token|access token is invalid/i.test(message)) return '';
+ if (/not authorized for this scope|missing scope|insufficient permission|does not have permission/i.test(message)) return ` The server token needs ${scope}.`;
+ if (status === 403) return ` The server token needs ${scope}.`;
+ return '';
+}
+function readFailure(error, what, scope) {
+ const status = statusOf(error);
+ const advice = scopeAdvice(error, scope);
+ const said = error?.ghlMessage ? ` GoHighLevel said: ${error.ghlMessage}` : '';
+ return `${what}.${status ? ` HTTP ${status}.` : ''}${advice}${said}`.replace(/[ \t]+/g, ' ').trim();
 }
 function timeout(error) {
  return error?.name === 'TimeoutError' || /timeout|aborted/i.test(String(error?.message || error));
@@ -34,9 +49,10 @@ export async function loadLiveSchedule(api, now = new Date()) {
  const note = (scope, path, error) => permissions.push({scope, path, status: statusOf(error) || 'error'});
  let blocked = '';
  for (const service of Object.values(SERVICES)) {
+  let calendar;
   try {
    const data = await api('/calendars/' + service.calendarId);
-   const calendar = data.calendar || data;
+   calendar = data.calendar || data;
    members[service.key] = (calendar.teamMembers || []).map(member => member.userId || member.id || member.name).filter(Boolean);
    const duration = calendar.slotDurationUnit === 'hours' ? calendar.slotDuration * 60 : calendar.slotDuration;
    const buffer = calendar.slotBufferUnit === 'hours' ? calendar.slotBuffer * 60 : calendar.slotBuffer;
@@ -44,16 +60,16 @@ export async function loadLiveSchedule(api, now = new Date()) {
    if (buffer != null && buffer !== service.buffer) mismatches.push(`${service.name} post buffer is ${buffer} minutes in GoHighLevel and ${service.buffer} minutes in the confirmed rules.`);
   } catch (error) {
    note('calendars.readonly', '/calendars/' + service.calendarId, error);
-   blocked = [401, 403].includes(statusOf(error)) ? 'GoHighLevel calendar read was denied. The server token needs calendars.readonly.' : blocked || `GoHighLevel could not read the ${service.name} calendar, so no appointment was offered.`;
+   blocked = blocked || readFailure(error, `GoHighLevel could not read the ${service.name} calendar, so no appointment was offered`, 'calendars.readonly');
+   continue;
   }
   try {
-   const schedule = await api('/calendars/' + service.calendarId + '/schedule');
+   const schedule = await readDateSchedule(api, service, calendar);
    Object.assign(exceptions, exceptionsFromSchedule(schedule));
    reportWeekly(service, schedule, mismatches);
   } catch (error) {
-   note('calendars.readonly', '/calendars/' + service.calendarId + '/schedule', error);
-   if ([401, 403].includes(statusOf(error))) blocked = blocked || 'GoHighLevel date-specific hours could not be read. The server token needs calendars.readonly.';
-   else if (statusOf(error) !== 404) blocked = blocked || 'GoHighLevel date-specific hours could not be read, so no appointment was offered.';
+   note('calendars.readonly', '/calendars/schedules/search', error);
+   if (statusOf(error) !== 404) blocked = blocked || readFailure(error, 'GoHighLevel date-specific hours could not be read, so no appointment was offered', 'calendars.readonly');
   }
   const start = now.getTime();
   const end = start + HORIZON_MS;
@@ -62,19 +78,48 @@ export async function loadLiveSchedule(api, now = new Date()) {
    for (const event of data.events || data.appointments || []) events.push(normalizeEvent(event, service.calendarId));
   } catch (error) {
    note('calendars/events.readonly', '/calendars/events', error);
-   if ([401, 403].includes(statusOf(error))) blocked = 'GoHighLevel appointment read was denied. The server token needs calendars/events.readonly.';
-   else blocked = blocked || 'Existing appointments could not be read, so no opening was offered.';
+   blocked = readFailure(error, 'Existing appointments could not be read, so no opening was offered', 'calendars/events.readonly');
   }
   try {
    await api(`/calendars/${service.calendarId}/free-slots?startDate=${start}&endDate=${end}&timezone=${encodeURIComponent(ZONE)}`);
   } catch (error) {
    note('calendars.readonly', '/calendars/' + service.calendarId + '/free-slots', error);
-   if ([401, 403].includes(statusOf(error))) blocked = blocked || 'GoHighLevel free-slot read was denied. The server token needs calendars.readonly.';
-   else mismatches.push(`${service.name} free slots could not be read. Offers still use confirmed hours and the appointments that were readable.`);
+   const advice = scopeAdvice(error, 'calendars.readonly');
+   mismatches.push(`${service.name} free slots could not be read${statusOf(error) ? ` (HTTP ${statusOf(error)})` : ''}.${advice}${error?.ghlMessage ? ' GoHighLevel said: ' + error.ghlMessage : ''} Offers still use confirmed hours and the appointments that were readable.`);
   }
  }
  const named = Object.values(members).some(list => list.length);
  return {events, exceptions, staffChanges: named ? staffAssignmentChanges(members) : auditStaffChanges(), mismatches, permissions, requiredScopes: REQUIRED, error: blocked};
+}
+const WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+function clock(hour, minute) {
+ return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+async function readDateSchedule(api, service, calendar) {
+ const members = [...new Set((calendar?.teamMembers || []).map(member => member.userId || member.id).filter(Boolean))];
+ if (!members.length) return {rules: rulesFromCalendar(calendar)};
+ const rules = [];
+ for (const userId of members) {
+  const data = await api(`/calendars/schedules/search?locationId=${encodeURIComponent(LOCATION)}&userId=${encodeURIComponent(userId)}&calendarId=${encodeURIComponent(service.calendarId)}`);
+  for (const schedule of data.schedules || []) {
+   if (schedule.calendarIds?.length && !schedule.calendarIds.includes(service.calendarId)) continue;
+   rules.push(...(schedule.rules || []));
+  }
+ }
+ return {rules};
+}
+function rulesFromCalendar(calendar) {
+ const rules = [];
+ for (const block of calendar?.openHours || []) {
+  const intervals = (block.hours || []).map(hour => ({from: clock(hour.openHour, hour.openMinute), to: clock(hour.closeHour, hour.closeMinute)}));
+  for (const day of block.daysOfTheWeek || []) rules.push({type: 'wday', day: WEEK[day] || '', intervals});
+ }
+ for (const item of calendar?.availabilities || []) {
+  if (item.deleted) continue;
+  const date = String(item.date || '').slice(0, 10);
+  rules.push({type: 'date', date, intervals: (item.hours || []).map(hour => ({from: clock(hour.openHour, hour.openMinute), to: clock(hour.closeHour, hour.closeMinute)}))});
+ }
+ return rules;
 }
 function reportWeekly(service, schedule, mismatches) {
  const rules = schedule?.rules || schedule?.schedule?.rules || [];
@@ -151,8 +196,7 @@ export async function commitBooking({api, store, request, now = new Date()}) {
     return await remember(store, idem, request, service, {id, start: request.start, end: reservedEnd});
    } catch (error) {
     if (!timeout(error)) {
-     const code = statusOf(error);
-     const scope = code === 401 || code === 403 ? ' The server token needs calendars/events.write.' : '';
+     const scope = scopeAdvice(error, 'calendars/events.write');
      const mismatch = (request.mismatches || []).filter(Boolean).join(' ');
      return finish(store, idem, {status: 'failed', error: `${error.message}.${scope}${mismatch ? ' ' + mismatch : ''}`, serviceKey: service.key, purpose: request.purpose});
     }

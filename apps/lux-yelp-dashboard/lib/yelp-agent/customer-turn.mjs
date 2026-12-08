@@ -152,6 +152,5 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
 }
 function recordReplyFailure(action, reply) {
  if (!reply?.failure || !action?.schedule) return;
- action.schedule.diagnostics = {kind: reply.failure.kind, summary: reply.failure.summary};
- action.schedule.detail = [action.schedule.detail, reply.failure.summary].filter(Boolean).join(' ');
+ action.schedule.replyFailure = {kind: reply.failure.kind, summary: reply.failure.summary};
 }
