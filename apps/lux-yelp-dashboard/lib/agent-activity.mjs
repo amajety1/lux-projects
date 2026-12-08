@@ -56,6 +56,7 @@ export function sanitizeRequest(path, method, body) {
 }
 function callName(route, method) {
  if (route === '/calendars/events/appointments') return 'Appointment request';
+ if (/^\/calendars\/events\/appointments\/[^/]+$/.test(route)) return method === 'PUT' ? 'Appointment cancel' : 'Appointment read';
  if (/\/free-slots$/.test(route)) return 'Free slots';
  if (route === '/calendars/events') return 'Calendar events';
  if (route === '/calendars/schedules/search') return 'Schedule search';

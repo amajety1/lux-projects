@@ -3,6 +3,7 @@ import {LOCATION} from '../yelp-agent/ghl-client.mjs';
 import {SERVICES, ZONE, serviceByCalendar} from '../scheduling.mjs';
 
 export const GHL_ORIGIN = 'https://services.leadconnectorhq.com';
+export const TEST_CONTACT_TAG = 'lux-yelp-booking-test';
 export const OUTCOMES = ['success', 'denied', 'validation', 'unavailable', 'rate-limit', 'timeout-created', 'timeout-missing'];
 const SYNTHETIC = /^(simcontact|simappt|simnote|simtask)[a-f0-9]{16}$/;
 const CALENDAR_IDS = new Set(Object.values(SERVICES).map(service => service.calendarId));
@@ -93,6 +94,9 @@ export function classifyOperation(method, url) {
  if (verb === 'POST' && notes) return {effect: 'write', purpose: 'notes-write', path, contactId: id(notes[1])};
  if (verb === 'POST' && tasks) return {effect: 'write', purpose: 'task-create', path, contactId: id(tasks[1])};
  if (verb === 'POST' && path === '/calendars/events/appointments') return {effect: 'write', purpose: 'appointment-create', path};
+ const appointmentItem = path.match(/^\/calendars\/events\/appointments\/([^/]+)$/);
+ if (verb === 'GET' && appointmentItem) return {effect: 'read', purpose: 'appointment-read', path, query, appointmentId: id(appointmentItem[1])};
+ if (verb === 'PUT' && appointmentItem) return {effect: 'write', purpose: 'appointment-cancel', path, appointmentId: id(appointmentItem[1])};
  return {effect: 'reject', reason: `${verb} ${path} is not an allowlisted GoHighLevel read or a known mutation.`};
 }
 
@@ -106,6 +110,10 @@ function readErrors(op) {
  const errors = [];
  const calendarId = op.calendarId || op.query?.get('calendarId') || '';
  if (op.purpose === 'contact-search') return errors;
+ if (op.purpose === 'appointment-read') {
+  if (!op.appointmentId || /[/?#]/.test(op.appointmentId)) errors.push('appointmentId');
+  return errors;
+ }
  if (op.purpose === 'calendar-read' || op.purpose === 'free-slots-read') requireCalendar(op.calendarId, errors);
  if (op.purpose === 'schedule-search' || op.purpose === 'events-read') {
   requireLocation(op.query, errors);
@@ -186,8 +194,8 @@ function inWindow(event, query) {
  return event.calendarId === query.get('calendarId') && Number.isFinite(when) && when >= start && when <= end;
 }
 
-export function createRestrictedTransport({mode, outcome, overlay, trace, fetchImpl, now = () => new Date().toISOString()}) {
- if (mode !== 'blocked' && mode !== 'simulated') throw failClosed('Choose blocked or simulated writes.');
+export function createRestrictedTransport({mode, outcome, overlay, trace, fetchImpl, permit = {appointment: false, cancelId: '', contactId: ''}, now = () => new Date().toISOString()}) {
+ if (mode !== 'blocked' && mode !== 'simulated' && mode !== 'real') throw failClosed('Choose blocked, simulated, or real booking test.');
  if (!OUTCOMES.includes(outcome)) throw failClosed('Choose a simulated appointment outcome.');
  if (typeof fetchImpl !== 'function') throw failClosed('The test transport has no live read client.');
  const seen = new Map();
@@ -251,8 +259,25 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
   trace.reads.push(readTrace({...op, query: op.query || new URLSearchParams()}, {source, status: 200, at: stamp(), slots: null}));
   return jsonResponse(body);
  }
- function recordWrite(op, payload, disposition, message, syntheticId = '') {
-  trace.writes.push({method: op.method || 'POST', route: op.path, purpose: op.purpose, payload, disposition, message, syntheticId, at: stamp()});
+ function recordWrite(op, payload, disposition, message, syntheticId = '', status = 0) {
+  trace.writes.push({method: op.method || 'POST', route: op.path, purpose: op.purpose, payload, disposition, message, syntheticId, status, at: stamp()});
+ }
+ async function forwardWrite(op, url, options, payload) {
+  let response;
+  try { response = await live(url, options); }
+  catch (error) {
+   recordWrite(op, payload, 'failed', error.message || 'GoHighLevel write failed', '', error.status || 0);
+   throw error;
+  }
+  const text = await response.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; }
+  catch { data = {}; }
+  const message = response.ok ? '' : String(data.message || data.error || `HTTP ${response.status}`).slice(0, 300);
+  const syntheticId = data.contact?.id || data.id || data.appointment?.id || data.event?.id || '';
+  recordWrite(op, payload, response.ok ? 'live' : 'failed', message, syntheticId, response.status);
+  if (op.purpose === 'contact-create' && data.contact?.id) permit.contactId = data.contact.id;
+  return jsonResponse(data, response.status);
  }
  return async function transport(url, options = {}) {
   if (typeof url !== 'string') throw failClosed('The test transport refuses Request objects and alternate clients.');
@@ -275,9 +300,60 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
    const searchBody = op.purpose === 'contact-search' ? payloadOf(options) : null;
    if (searchBody && searchBody.locationId !== LOCATION) throw failClosed('Contact search was blocked because it targeted a different location.');
    if (searchBody) options = {...options, body: JSON.stringify(searchBody)};
+   if (mode === 'real' && op.purpose === 'contact-search') {
+    const response = await readLive(op, url, options);
+    const data = await response.json();
+    const personal = (searchBody?.filters || []).some(filter => filter?.field === 'phone' || filter?.field === 'email');
+    const contacts = data.contacts || [];
+    if (personal && contacts.some(contact => !(contact.tags || []).includes(TEST_CONTACT_TAG))) throw failClosed('That phone or email belongs to an existing customer. Real booking test will not change that contact. Use a different test phone and email.');
+    const tagged = contacts.find(contact => (contact.tags || []).includes(TEST_CONTACT_TAG));
+    if (tagged?.id) permit.contactId = permit.contactId || tagged.id;
+    return jsonResponse(data, response.status);
+   }
    return readLive(op, url, options);
   }
+  if (op.purpose === 'appointment-cancel') {
+   if (permit.cancelId !== op.appointmentId) {
+    recordWrite(op, null, 'rejected', 'This test can cancel only an appointment it created.', '', 403);
+    throw failClosed('This test can cancel only an appointment it created.');
+   }
+   return forwardWrite(op, url, options, payloadOf(options));
+  }
   const payload = payloadOf(options);
+  if (mode === 'real' && op.purpose === 'appointment-create') {
+   const problems = appointmentContractErrors(payload);
+   if (problems.length) {
+    recordWrite(op, payload, 'rejected', 'The appointment payload does not match the production contract: ' + problems.join(', ') + '.', '', 400);
+    return jsonResponse({message: 'Appointment payload is invalid: ' + problems.join(', ') + '.'}, 400);
+   }
+   if (!permit.appointment) {
+    recordWrite(op, payload, 'rejected', 'Chat text cannot create a real appointment. The dashboard button is required.', '', 409);
+    throw failClosed('Chat text cannot create a real appointment. The dashboard button is required.');
+   }
+   if (permit.contactId && payload.contactId !== permit.contactId) throw failClosed('The appointment contact does not match the designated test contact.');
+   return forwardWrite(op, url, options, payload);
+  }
+  if (mode === 'real' && op.purpose === 'contact-create') {
+   const next = {...payload, tags: [...new Set([...(payload.tags || []), TEST_CONTACT_TAG])]};
+   const problems = contactCreateContractErrors(next);
+   if (problems.length) {
+    recordWrite(op, next, 'rejected', 'The contact create payload does not match the production contract: ' + problems.join(', ') + '.', '', 400);
+    return jsonResponse({message: 'Contact create payload is invalid: ' + problems.join(', ') + '.'}, 400);
+   }
+   return forwardWrite(op, url, {...options, body: JSON.stringify(next)}, next);
+  }
+  if (mode === 'real' && (op.purpose === 'contact-update' || op.purpose === 'tags-add' || op.purpose === 'tags-remove' || op.purpose === 'notes-write')) {
+   if (!permit.contactId || op.contactId !== permit.contactId) {
+    recordWrite(op, payload, 'rejected', 'Real booking test will not change a different contact.', '', 403);
+    throw failClosed('Real booking test will not change a different contact.');
+   }
+   return forwardWrite(op, url, options, payload);
+  }
+  if (mode === 'real' && op.purpose === 'task-create') {
+   const syntheticId = newId('simtask');
+   recordWrite(op, payload, 'simulated', 'Review tasks stay in this test and are not sent to GoHighLevel.', syntheticId, 200);
+   return jsonResponse({task: {id: syntheticId, assignedTo: payload.assignedTo || ''}});
+  }
   if (op.purpose === 'contact-create') {
    const problems = contactCreateContractErrors(payload);
    if (problems.length) {

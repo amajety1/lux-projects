@@ -4,13 +4,15 @@ import {draftWithNotes} from '../chatbot/draft.mjs';
 import {ANSWER_MODEL, openaiComplete} from '../chatbot/openai.mjs';
 import {pricingNotes} from './pricing-notes';
 import pricing from './yelp-agent/pricing.json';
-import {OUTCOMES} from './agent-test/guard.mjs';
+import {OUTCOMES, createRestrictedTransport} from './agent-test/guard.mjs';
 import {createTestSession, deleteTestSession, loadTestSession, runTestTurn, saveTestSession} from './agent-test/run.mjs';
+import {REAL_BOOKING_DISCLOSURE, approveTestBooking, cancelTestBooking, listTestBookings, saveAwaitingBooking} from './agent-test/bookings.mjs';
+import {ghlClient} from './yelp-agent/ghl-client.mjs';
 import {loadActivity, saveActivity} from './agent-activity.mjs';
 
 const json = (data: unknown, status = 200) => Response.json(data, {status, headers: {'Cache-Control': 'no-store'}});
 type PreviewUser = {userId: string};
-type PreviewBody = {op?: string; sessionId?: string; mode?: string; outcome?: string; text?: string; label?: string; activityId?: string; messages?: {role?: string; content?: string}[]};
+type PreviewBody = {op?: string; sessionId?: string; mode?: string; outcome?: string; text?: string; label?: string; activityId?: string; pendingKey?: string; bookingId?: string; confirm?: boolean; messages?: {role?: string; content?: string}[]};
 
 function customerText(body: PreviewBody) {
  if (typeof body.text === 'string' && body.text.trim()) return body.text.trim();
@@ -29,22 +31,50 @@ export async function agentPreview(req: Request, user: PreviewUser) {
  let body: PreviewBody;
  try { body = JSON.parse(raw); }
  catch { return json({error: 'Invalid request'}, 400); }
- const mode = body.mode === 'simulated' ? 'simulated' : 'blocked';
+ const mode = body.mode === 'real' ? 'real' : body.mode === 'simulated' ? 'simulated' : 'blocked';
  const outcome = OUTCOMES.includes(String(body.outcome)) ? String(body.outcome) : 'success';
  const db = env.DB!;
  if (body.op === 'reset') {
   await deleteTestSession(db, body.sessionId, user.userId);
   return json({ok: true, customerMessagesSent: 0, crmWrites: 0});
  }
- if (body.op === 'thread' || body.op === 'activity') {
+ if (body.op === 'thread' || body.op === 'activity' || body.op === 'bookings') {
+  if (body.op === 'bookings') return json({bookings: await listTestBookings(db, user.userId), customerMessagesSent: 0, noRealAppointment: true});
   const state = body.sessionId ? await loadTestSession(db, body.sessionId, user.userId, new Date()) : null;
-  if (!state) return json({error: 'That test session expired or belongs to another person. Start a new test.'}, 404);
-  if (body.op === 'thread') return json({sessionId: state.id, turns: (state.turns || []).map((turn: {at?: string; eventId?: string; activityId?: string; text?: string; reply?: string}) => ({at: turn.at || '', eventId: turn.eventId || '', activityId: turn.activityId || '', text: turn.text || '', reply: turn.reply || ''}))});
-  const detail = await loadActivity(db, {id: String(body.activityId || ''), scope: 'test:' + state.id});
+  if (!state && body.op !== 'bookings') {
+   if (body.op === 'thread') return json({error: 'That test session expired or belongs to another person. Start a new test.', bookings: await listTestBookings(db, user.userId)}, 404);
+   return json({error: 'That test session expired or belongs to another person. Start a new test.'}, 404);
+  }
+  if (body.op === 'thread') return json({sessionId: state!.id, mode: state!.mode, turns: (state!.turns || []).map((turn: {at?: string; eventId?: string; activityId?: string; text?: string; reply?: string}) => ({at: turn.at || '', eventId: turn.eventId || '', activityId: turn.activityId || '', text: turn.text || '', reply: turn.reply || ''})), bookings: await listTestBookings(db, user.userId)});
+  const detail = await loadActivity(db, {id: String(body.activityId || ''), scope: 'test:' + state!.id});
   if (!detail) return json({recorded: false, error: 'No activity was recorded for this reply. Earlier turns were not traced.'}, 404);
   return json(detail);
  }
- const settings = env as unknown as {OPENAI_API_KEY?: string; OPENAI_MODEL?: string; GHL_TOKEN?: string};
+ if (body.op === 'approve' || body.op === 'cancel') {
+  if (body.confirm !== true) return json({error: body.op === 'cancel' ? 'Cancellation was not confirmed. No appointment was changed.' : 'The real appointment was not created. Use Create real test appointment.', customerMessagesSent: 0, noRealAppointment: true}, 409);
+  const settings = env as unknown as {GHL_TOKEN?: string; CF_VERSION_METADATA?: {id?: string}};
+  const ghlToken = settings.GHL_TOKEN?.trim();
+  if (!ghlToken) return json({error: 'GoHighLevel is not connected. No appointment was created.', customerMessagesSent: 0, noRealAppointment: true}, 503);
+  const loaded = body.sessionId ? await loadTestSession(db, body.sessionId, user.userId, new Date()) : null;
+  const state = loaded || {id: '', owner: user.userId, mode: 'real' as const, leadId: '', values: {}, overlay: {contacts: {}, notes: {}, appointments: []}};
+  const permit = {appointment: body.op === 'approve', cancelId: '', contactId: ''};
+  const transport = createRestrictedTransport({mode: 'real', outcome: 'success', overlay: state.overlay || {contacts: {}, notes: {}, appointments: []}, trace: {reads: [], writes: []}, fetchImpl: fetch, permit});
+  const api = ghlClient(ghlToken, transport);
+  try {
+   const result = body.op === 'cancel'
+    ? await cancelTestBooking({db, owner: user.userId, bookingId: String(body.bookingId || ''), api, permit, now: new Date()})
+    : await approveTestBooking({db, state, pendingKey: String(body.pendingKey || body.bookingId || ''), api, now: new Date()});
+   if (loaded) await saveTestSession(db, loaded, new Date());
+   const status = result.booking?.status || '';
+   const created = status === 'verified' || status === 'verification-pending';
+   return json({...result, customerMessagesSent: 0, noRealAppointment: body.op === 'cancel' ? true : !created, verifiedInGoHighLevel: status === 'verified', realAppointmentCreated: created, notification: REAL_BOOKING_DISCLOSURE, deployment: settings.CF_VERSION_METADATA?.id || ''});
+  } catch (error) {
+   const message = error instanceof Error ? error.message : 'The booking request stopped.';
+   const status = error && typeof error === 'object' && 'status' in error && Number.isInteger(error.status) ? Number(error.status) : 409;
+   return json({error: message, customerMessagesSent: 0, noRealAppointment: true, bookings: await listTestBookings(db, user.userId)}, status);
+  }
+ }
+ const settings = env as unknown as {OPENAI_API_KEY?: string; OPENAI_MODEL?: string; GHL_TOKEN?: string; CF_VERSION_METADATA?: {id?: string}};
  const apiKey = settings.OPENAI_API_KEY?.trim();
  const ghlToken = settings.GHL_TOKEN?.trim();
  if (!apiKey) return json({error: 'The test model is not connected.'}, 503);
@@ -57,9 +87,9 @@ export async function agentPreview(req: Request, user: PreviewUser) {
  if (!text || text.length > 8000) return json({error: 'Enter a customer message, up to 8,000 characters.'}, 400);
  const now = new Date();
  let state = body.sessionId ? await loadTestSession(db, body.sessionId, user.userId, now) : null;
- if (body.sessionId && !state) return json({error: 'That test session expired or belongs to another person. Start a new test.'}, 404);
+ if (body.sessionId && !state) return json({error: 'That test session expired or belongs to another person. Start a new test.', bookings: await listTestBookings(db, user.userId)}, 404);
+ if (state && state.mode !== mode) return json({error: 'Start over to switch between simulation and a real booking test. No appointment was created.', noRealAppointment: true}, 409);
  if (!state) state = createTestSession({owner: user.userId, mode, outcome, now, label: typeof body.label === 'string' ? body.label : ''});
- state.mode = mode;
  state.outcome = outcome;
  const model = settings.OPENAI_MODEL || ANSWER_MODEL;
  const started = Date.now();
@@ -71,20 +101,24 @@ export async function agentPreview(req: Request, user: PreviewUser) {
  const draft = ({messages}: {messages: unknown}) => draftWithNotes({messages, notes: pricingNotes, complete, fingerprint: fingerprint(pricing), model, manualDraft: undefined});
  let report;
  try {
-  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, pricing, now: () => new Date().toISOString()});
+  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, pricing, deployment: settings.CF_VERSION_METADATA?.id || '', now: () => new Date().toISOString()});
  } catch (error) {
   const message = error instanceof Error ? error.message : 'The test turn stopped.';
   return json({error: message, customerMessagesSent: 0, crmWrites: 0, noRealAppointment: true}, 409);
  }
  await saveTestSession(db, state, now);
+ if (report.pendingBooking) report.pendingBooking.notification = REAL_BOOKING_DISCLOSURE;
+ const bookings = report.pendingBooking ? await saveAwaitingBooking(db, state, report.pendingBooking, now) : await listTestBookings(db, user.userId);
  const activity = report.activity;
  delete report.activity;
  if (activity) {
   try { await saveActivity(db, activity); }
   catch (error) { console.error('activity', error instanceof Error ? error.message : 'failed'); }
  }
+ const liveWrites = (report.writes || []).filter((write: {disposition?: string}) => write.disposition === 'live').length;
  return json({
   ...report,
+  bookings,
   sessionId: state.id,
   mode: state.mode,
   outcome: state.outcome,
@@ -93,7 +127,8 @@ export async function agentPreview(req: Request, user: PreviewUser) {
   model,
   elapsedMs: Date.now() - started,
   customerMessagesSent: 0,
-  crmWrites: 0,
+  crmWrites: liveWrites,
+  deployment: settings.CF_VERSION_METADATA?.id || '',
   result: {status: report.reply ? 'awaiting_human_review' : 'needs_human', version: report.version, candidate: {action: 'reply', reply: report.reply, handoff: !!report.ghlFailure, handoffReason: report.ghlFailure || report.error || ''}},
  });
 }

@@ -165,6 +165,13 @@ export async function commitBooking({api, store, request, now = new Date()}) {
   const idem = 'booking:' + hash([request.leadId, service.calendarId, request.purpose, request.start].join('\n'));
   const existing = await store.get(idem);
   if (existing?.status === 'created' && existing.appointmentId) return {...existing, duplicate: true};
+  if (existing?.status === 'uncertain' || existing?.status === 'pending') {
+   try {
+    const found = await reconcile(api, {...request, calendarId: service.calendarId});
+    const settled = await adopt(store, idem, request, service, found);
+    if (settled) return settled;
+   } catch { /* a failed reconcile still must not create a second copy until the retry below */ }
+  }
   const supplied = Array.isArray(request.events);
   let events = supplied ? request.events : [];
   let exceptions = request.exceptions || {};
@@ -179,12 +186,11 @@ export async function commitBooking({api, store, request, now = new Date()}) {
   const reservedEnd = decision.end.toISOString();
   const flags = creationFlags({service, purpose: request.purpose, start: request.start, now});
   if (!flags.allow) return {status: 'rejected', reason: flags.reason, serviceKey: service.key, purpose: request.purpose};
-  if (existing?.status === 'uncertain' || existing?.status === 'pending') {
-   try {
-    const found = await reconcile(api, {...request, calendarId: service.calendarId});
-    const settled = await adopt(store, idem, request, service, found);
-    if (settled) return settled;
-   } catch { /* a failed reconcile still must not create a second copy until the retry below */ }
+  if (request.holdUntilApproved === true) {
+   const preview = {contactId: request.contactId, calendarId: service.calendarId, service: service.name, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, timezone: ZONE};
+   const held = {status: 'awaiting-approval', pendingKey: idem, leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId, preview};
+   await store.set(idem, held);
+   return {status: 'awaiting-approval', pendingKey: idem, preview, appointmentId: '', serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd};
   }
   const body = {calendarId: service.calendarId, locationId: LOCATION, contactId: request.contactId, startTime: isoWithOffset(new Date(request.start)), endTime: isoWithOffset(decision.end), title: service.name, description: `luxPurpose=${request.purpose}`, appointmentStatus: 'confirmed', toNotify: false, ignoreDateRange: flags.ignoreDateRange, ignoreFreeSlotValidation: flags.ignoreFreeSlotValidation};
   await store.set(idem, {status: 'pending', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId});

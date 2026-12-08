@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {BUSINESS, createWorkflow} from '../yelp-agent/workflow.mjs';
 import {ghlClient} from '../yelp-agent/ghl-client.mjs';
 import {VERSION} from '../yelp-agent/agent.mjs';
+import {formatWhen} from '../scheduling.mjs';
 import {OUTCOMES, createRestrictedTransport, isSyntheticId} from './guard.mjs';
 import {ensureAgentTestTable} from './schema.mjs';
 import {deleteActivityScope} from '../agent-activity.mjs';
@@ -18,7 +19,7 @@ export function createTestSession({owner, mode = 'blocked', outcome = 'success',
  return {
   id: 'ats' + randomBytes(12).toString('hex'),
   owner: String(owner || ''),
-  mode: mode === 'simulated' ? 'simulated' : 'blocked',
+  mode: mode === 'simulated' || mode === 'real' ? mode : 'blocked',
   outcome: OUTCOMES.includes(outcome) ? outcome : 'success',
   label: String(label || '').slice(0, 120),
   leadId: 'simlead' + randomBytes(8).toString('hex'),
@@ -146,7 +147,12 @@ function transportMode(trace, cursor) {
  cursor.reads = trace.reads.length;
  const entry = write || read;
  if (!entry) return {transport: 'live'};
- if (entry.disposition) return {disposition: entry.disposition, transport: entry.disposition === 'simulated' ? 'simulated' : 'blocked', status: entry.disposition === 'simulated' ? 200 : 409, error: entry.message || ''};
+ if (entry.disposition) {
+  const simulated = entry.disposition === 'simulated';
+  const live = entry.disposition === 'live';
+  const status = Number.isInteger(entry.status) && entry.status ? entry.status : (simulated || live ? 200 : 409);
+  return {disposition: entry.disposition, transport: simulated ? 'simulated' : live ? 'live' : 'blocked', status, error: live && status < 400 ? '' : (entry.message || '')};
+ }
  const simulated = entry.source === 'simulated';
  return {transport: simulated ? 'simulated' : 'live', status: Number.isInteger(entry.status) ? entry.status : 0, error: entry.error || ''};
 }
@@ -155,23 +161,46 @@ function jobError(state) {
  return jobs.sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))[0]?.error || '';
 }
 
+function pendingReport(saved) {
+ const schedule = saved?.schedule;
+ const preview = schedule?.preview;
+ if (schedule?.phase !== 'awaiting-approval' || !preview) return null;
+ const understood = understoodFrom(saved);
+ return {
+  pendingKey: schedule.pendingKey || '',
+  leadId: saved?.leadId || '',
+  contactId: preview.contactId || '',
+  contactName: understood.name || '',
+  phone: understood.phone || '',
+  email: understood.email || '',
+  service: preview.service || '',
+  calendarId: preview.calendarId || '',
+  purpose: preview.purpose || '',
+  purposeLabel: preview.purpose === 'consultation' ? 'consultation' : 'drop-off',
+  start: preview.start || '',
+  end: preview.end || '',
+  when: preview.start ? formatWhen(preview.start) : '',
+  endWhen: preview.end ? formatWhen(preview.end) : '',
+  timezone: preview.timezone || 'America/New_York',
+ };
+}
 /**
- * @param {ReturnType<typeof createTestSession>} state
  * @param {{text?: string, token?: string, fetchImpl?: typeof fetch, complete?: (messages: unknown) => Promise<string>, draft?: (input: {messages: unknown}) => Promise<unknown>, pricing?: object, now?: () => string, pause?: () => Promise<void>}} [options]
  */
 function loadPricing() {
  return JSON.parse(readFileSync(new URL('../yelp-agent/pricing.json', import.meta.url), 'utf8'));
 }
-export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, pricing, now = () => new Date().toISOString(), pause = async () => {}} = {}) {
+export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, pricing, now = () => new Date().toISOString(), pause = async () => {}, deployment = ''} = {}) {
  if (!state?.leadId?.startsWith('simlead')) throw Error('The test session is missing its synthetic lead.');
  if (!token) throw Error('GoHighLevel is not connected.');
  const trace = {reads: [], writes: []};
  const cursor = {reads: 0, writes: 0};
- const transport = createRestrictedTransport({mode: state.mode, outcome: state.outcome, overlay: state.overlay, trace, fetchImpl, now});
+ const permit = {appointment: false, cancelId: '', contactId: ''};
+ const transport = createRestrictedTransport({mode: state.mode, outcome: state.outcome, overlay: state.overlay, trace, fetchImpl, permit, now});
  const api = ghlClient(token, transport);
  const store = bindSessionStore(state);
  let activityRecord = null;
- const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause, activityScope: 'test:' + state.id, callSource: () => transportMode(trace, cursor), onActivity: record => { activityRecord = record; }});
+ const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause, activityScope: 'test:' + state.id, activityDeployment: deployment, holdBooking: state.mode === 'real', callSource: () => transportMode(trace, cursor), onActivity: record => { activityRecord = record; }});
  const eventId = 'simevent' + String(++state.eventCount) + randomBytes(4).toString('hex');
  const event = {businessId: BUSINESS, leadId: state.leadId, eventId, userType: 'CONSUMER', text: String(text || ''), at: now()};
  let prepared = null;
@@ -200,16 +229,21 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
  const appointmentId = schedule?.appointment?.id || '';
  const simulatedBooking = isSyntheticId(appointmentId);
  const replyFailure = schedule?.replyFailure || null;
+ const storedError = jobError(state);
+ const error = /held for internal review/.test(thrown) && storedError ? storedError : thrown;
  const ghlFailure = schedule?.diagnostics?.kind === 'ghl-error' ? (schedule.diagnostics.summary || schedule.detail || '') : (jobError(state) || '');
  const writes = trace.writes.map(publicWrite);
  const reads = trace.reads.map(read => ({...read}));
+ const pendingBooking = pendingReport(saved);
+ const liveAppointment = writes.some(write => write.purpose === 'appointment-create' && write.disposition === 'live');
  const report = {
   leadId: state.leadId,
   eventId,
   version: VERSION,
   reply,
   simulatedBooking,
-  noRealAppointment: true,
+  noRealAppointment: !liveAppointment,
+  pendingBooking,
   simulatedOutcome: simulatedBooking || writes.some(write => write.purpose === 'appointment-create' && write.disposition === 'simulated'),
   understood: understoodFrom(saved),
   availability: availabilityReport(saved),
@@ -219,17 +253,19 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
   replyFailure,
   ghlFailure: ghlFailure && ghlFailure !== replyFailure?.summary ? ghlFailure : (schedule?.phase === 'failed' || schedule?.phase === 'uncertain' ? schedule.detail || ghlFailure : ghlFailure),
   delivery,
-  error: thrown,
+  error,
   evidence: {
    local: ['session store', 'write interception', 'reply generation'],
    liveReads: reads.filter(read => read.source === 'live' || read.source === 'live+simulated').map(read => read.purpose),
    simulatedReads: reads.filter(read => read.source !== 'live').map(read => ({purpose: read.purpose, source: read.source})),
    simulatedWrites: writes.filter(write => write.disposition === 'simulated').map(write => write.route),
    blockedWrites: writes.filter(write => write.disposition === 'blocked').map(write => write.route),
-   note: 'Live rows are real GoHighLevel reads. Simulated appointment responses are not proof that GoHighLevel accepted a booking. No real appointment exists.',
+   note: state.mode === 'real'
+    ? 'Calendar reads are live. A test contact write in this mode is sent to GoHighLevel. Chat text does not create an appointment. Approval uses the same booking function as production.'
+    : 'Live rows are real GoHighLevel reads. Simulated appointment responses are not proof that GoHighLevel accepted a booking. No real appointment exists.',
   },
  };
- state.turns.push({at: now(), eventId, text: String(text || '').slice(0, 4000), reply, activityId: activityRecord?.id || '', simulatedBooking, error: thrown});
+ state.turns.push({at: now(), eventId, text: String(text || '').slice(0, 4000), reply, activityId: activityRecord?.id || '', simulatedBooking, error});
  if (state.turns.length > 30) state.turns.splice(0, state.turns.length - 30);
  report.activityId = activityRecord?.id || '';
  report.activity = activityRecord;

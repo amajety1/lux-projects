@@ -74,6 +74,7 @@ function continuation(action, extra) {
  if (action.type === 'availability-clarify') return action.schedule?.availability?.clarification || 'Which day?';
  if (action.type === 'contact-conflict') return "That phone and email are on two different records, so we left them separate. Which one should we use?";
  if (action.type === 'calendar-unavailable') return "We can't see the calendar right now, so we haven't held a time.";
+ if (action.type === 'awaiting-approval') return 'That time still works. Nothing is held until the Create real test appointment button on this page is used.';
  if (action.type === 'failed' || action.type === 'uncertain' || action.type === 'unavailable' || action.type === 'no-opening' || action.type === 'contact-declined') return action.schedule?.detail || "That didn't book. Nothing is held.";
  return '';
 }
@@ -116,6 +117,10 @@ async function safeReply(complete, messages, action, extra) {
 function settle(action, result) {
  const original = result || {};
  const normalized = original.status === 'busy' ? {...original, status: 'uncertain', priorStatus: 'busy', reason: original.reason || 'Another booking for this calendar is already in progress.'} : {...original, priorStatus: original.status || ''};
+ if (normalized.status === 'awaiting-approval') {
+  const detail = 'The slot passed the shop rules. No appointment is created until the dashboard confirms the real test booking.';
+  return {...action, type: 'awaiting-approval', appointmentId: '', handoff: false, nextActor: 'customer', schedule: {...action.schedule, needed: true, booked: false, phase: 'awaiting-approval', detail, preview: normalized.preview || null, pendingKey: normalized.pendingKey || '', commitResult: normalized, diagnostics: {kind: 'awaiting-approval', summary: detail}, appointment: null}};
+ }
  if (normalized.status === 'unavailable' || normalized.status === 'rejected') {
   const detail = `${normalized.reason || 'That time is not available.'} No appointment has been booked.`;
   return {...action, type: 'unavailable', appointmentId: '', handoff: false, nextActor: 'customer', schedule: {...action.schedule, needed: true, booked: false, phase: 'offering', detail, commitResult: normalized, diagnostics: {kind: 'unavailable', summary: detail}, appointment: null}};
@@ -251,6 +256,14 @@ function traceBooking(activity, action, explicit) {
   activity.step({name: 'Booking', kind: 'booking', outcome: 'not-attempted', booking: 'not-attempted', transport: 'none', freshRequest: false, result: 'Stopped before an appointment request', reason: `${action?.type || 'stop'}: ${action?.schedule?.detail || 'No appointment request was attempted.'}`, request: {service: action?.serviceKey || '', start: action?.commit?.start || ''}});
   return;
  }
+ if (result.status === 'awaiting-approval') {
+  activity.step({name: 'Booking', kind: 'booking', outcome: 'awaiting-approval', booking: 'not-attempted', transport: 'none', freshRequest: false, result: 'Awaiting approval. No appointment was created.', reason: 'The slot was checked. Chat text cannot authorize the write.', request: {service: result.serviceKey || action?.serviceKey || '', purpose: result.purpose || '', start: result.start || '', calendarId: result.preview?.calendarId || result.calendarId || ''}});
+  return;
+ }
+ if (result.status === 'uncertain') {
+  activity.step({name: 'Booking', kind: 'booking', outcome: 'uncertain', booking: 'uncertain', transport: 'live', freshRequest: false, result: 'Uncertain. Reconcile before another appointment request.', reason: result.reason || result.error || '', error: result.error || result.reason || '', request: {service: result.serviceKey || '', purpose: result.purpose || '', start: result.start || ''}});
+  return;
+ }
  const prior = result.priorStatus || result.status;
  const stopped = !result.duplicate && ['unavailable', 'busy', 'rejected'].includes(prior);
  if (stopped) {
@@ -261,5 +274,5 @@ function traceBooking(activity, action, explicit) {
  const blocked = /write blocked|blocked for this test/i.test(String(result.error || result.reason || ''));
  const created = result.status === 'created' && !!result.appointmentId;
  const booking = blocked ? 'blocked' : created ? (synthetic ? 'simulated' : 'created') : 'failed';
- activity.step({name: 'Booking', kind: 'booking', outcome: result.duplicate ? 'not-attempted' : booking, booking, transport: synthetic || booking === 'simulated' ? 'simulated' : created ? 'live' : 'none', freshRequest: !result.duplicate, repeatedStored: !!result.duplicate, result: result.duplicate ? `No new appointment request. A stored ${booking === 'simulated' ? 'simulated success' : booking === 'created' ? 'booking' : 'result'} was reused.` : booking === 'simulated' ? 'Simulated successfully. No GoHighLevel appointment was created.' : booking === 'created' ? 'GoHighLevel returned an appointment id.' : booking === 'blocked' ? 'Blocked. No appointment was created.' : 'Failed. No appointment was booked.', reason: result.duplicate ? `Stored status: ${result.status || 'created'}` : (result.error || result.reason || ''), error: result.error || result.reason || '', request: {service: result.serviceKey || action?.serviceKey || '', start: result.start || action?.commit?.start || '', purpose: result.purpose || action?.purpose || ''}});
+ activity.step({name: 'Booking', kind: 'booking', outcome: result.duplicate ? 'not-attempted' : booking, booking, transport: synthetic || booking === 'simulated' ? 'simulated' : created ? 'live' : 'none', freshRequest: !result.duplicate, repeatedStored: !!result.duplicate, result: result.duplicate ? `No new appointment request. A stored ${booking === 'simulated' ? 'simulated success' : booking === 'created' ? 'booking' : 'result'} was reused.` : booking === 'simulated' ? 'Simulated successfully. No GoHighLevel appointment was created.' : booking === 'created' ? `GoHighLevel returned appointment ${result.appointmentId}. Read-back is separate from this response.` : booking === 'blocked' ? 'Blocked. No appointment was created.' : 'Failed. No appointment was booked.', reason: result.duplicate ? `Stored status: ${result.status || 'created'}` : (result.error || result.reason || ''), error: result.error || result.reason || '', request: {service: result.serviceKey || action?.serviceKey || '', start: result.start || action?.commit?.start || '', purpose: result.purpose || action?.purpose || ''}});
 }
