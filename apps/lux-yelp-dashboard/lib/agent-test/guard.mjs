@@ -34,6 +34,15 @@ function timeoutError() {
  error.name = 'TimeoutError';
  return error;
 }
+function requestTimedOut(error) {
+ return error?.name === 'TimeoutError' || error?.name === 'AbortError' || /aborted due to timeout|operation was aborted/i.test(String(error?.message || ''));
+}
+function unansweredContact() {
+ const error = new Error('GoHighLevel did not answer the contact create. The request timed out. Nothing was booked.');
+ error.name = 'TimeoutError';
+ error.ghlMessage = error.message;
+ return error;
+}
 
 export function appointmentContractErrors(body) {
  const errors = [];
@@ -279,7 +288,31 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
   if (op.purpose === 'contact-create' && data.contact?.id) permit.contactId = data.contact.id;
   return jsonResponse(data, response.status);
  }
- return async function transport(url, options = {}) {
+ let transport;
+ async function recoverTestContact(headers, payload) {
+  const checks = [];
+  if (payload.phone) checks.push({field: 'phone', value: payload.phone});
+  if (payload.email) checks.push({field: 'email', value: payload.email});
+  for (const check of checks) {
+   let response;
+   try {
+    response = await transport(GHL_ORIGIN + '/contacts/search', {
+     method: 'POST',
+     headers,
+     body: JSON.stringify({locationId: LOCATION, page: 1, pageLimit: 5, filters: [{field: check.field, operator: 'eq', value: check.value}]}),
+     signal: AbortSignal.timeout(12000),
+    });
+   } catch (error) {
+    if (/existing customer/i.test(String(error?.message || ''))) throw error;
+    continue;
+   }
+   const data = await response.json();
+   const tagged = (data.contacts || []).find(contact => contact?.id && (contact.tags || []).includes(TEST_CONTACT_TAG));
+   if (tagged) return tagged;
+  }
+  return null;
+ }
+ transport = async function transport(url, options = {}) {
   if (typeof url !== 'string') throw failClosed('The test transport refuses Request objects and alternate clients.');
   const method = String(options.method || 'GET').toUpperCase();
   const op = classifyOperation(method, url);
@@ -340,7 +373,18 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
     recordWrite(op, next, 'rejected', 'The contact create payload does not match the production contract: ' + problems.join(', ') + '.', '', 400);
     return jsonResponse({message: 'Contact create payload is invalid: ' + problems.join(', ') + '.'}, 400);
    }
-   return forwardWrite(op, url, {...options, body: JSON.stringify(next)}, next);
+   try {
+    return await forwardWrite(op, url, {...options, body: JSON.stringify(next)}, next);
+   } catch (error) {
+    if (!requestTimedOut(error)) throw error;
+    const found = await recoverTestContact(options.headers, next);
+    if (found?.id) {
+     permit.contactId = found.id;
+     recordWrite(op, next, 'live', 'The contact create timed out. The test contact was already in GoHighLevel, so it was reused. No second contact was created.', found.id, 200);
+     return jsonResponse({contact: found});
+    }
+    throw unansweredContact();
+   }
   }
   if (mode === 'real' && (op.purpose === 'contact-update' || op.purpose === 'tags-add' || op.purpose === 'tags-remove' || op.purpose === 'notes-write')) {
    if (!permit.contactId || op.contactId !== permit.contactId) {
@@ -377,7 +421,7 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
     return jsonResponse({message: 'Synthetic contact id refused.'}, 400);
    }
    if (mode === 'blocked') {
-    recordWrite(op, payload, 'blocked', 'Write blocked for this test.', '');
+    recordWrite(op, payload, 'blocked', 'Write blocked for this test.', '', 409);
     return jsonResponse({message: 'Write blocked for this test.'}, 409);
    }
    const selected = outcome;
@@ -431,4 +475,5 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
   if (op.purpose === 'contact-update') return jsonResponse({contact});
   return jsonResponse({});
  };
+ return transport;
 }

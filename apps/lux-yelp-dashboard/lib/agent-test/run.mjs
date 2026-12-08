@@ -140,21 +140,23 @@ function calendarReport(reads) {
   error: failed ? failed.error : '',
  };
 }
+export function describeTransportEntry(entry) {
+ if (!entry) return {transport: 'live'};
+ if (entry.disposition) {
+  const simulated = entry.disposition === 'simulated';
+  const blocked = entry.disposition === 'blocked' || entry.disposition === 'rejected';
+  const status = Number.isInteger(entry.status) && entry.status > 0 ? entry.status : (simulated || entry.disposition === 'live' ? 200 : 0);
+  return {disposition: entry.disposition, transport: simulated ? 'simulated' : blocked ? 'blocked' : 'live', status, error: entry.message || ''};
+ }
+ const simulated = entry.source === 'simulated';
+ return {transport: simulated ? 'simulated' : 'live', status: Number.isInteger(entry.status) ? entry.status : 0, error: entry.error || ''};
+}
 function transportMode(trace, cursor) {
  const write = trace.writes.length > cursor.writes ? trace.writes.at(-1) : null;
  const read = trace.reads.length > cursor.reads ? trace.reads.at(-1) : null;
  cursor.writes = trace.writes.length;
  cursor.reads = trace.reads.length;
- const entry = write || read;
- if (!entry) return {transport: 'live'};
- if (entry.disposition) {
-  const simulated = entry.disposition === 'simulated';
-  const live = entry.disposition === 'live';
-  const status = Number.isInteger(entry.status) && entry.status ? entry.status : (simulated || live ? 200 : 409);
-  return {disposition: entry.disposition, transport: simulated ? 'simulated' : live ? 'live' : 'blocked', status, error: live && status < 400 ? '' : (entry.message || '')};
- }
- const simulated = entry.source === 'simulated';
- return {transport: simulated ? 'simulated' : 'live', status: Number.isInteger(entry.status) ? entry.status : 0, error: entry.error || ''};
+ return describeTransportEntry(write || read);
 }
 function jobError(state) {
  const jobs = Object.entries(state.values).filter(([key]) => key.startsWith('agent-job:')).map(([, value]) => value);

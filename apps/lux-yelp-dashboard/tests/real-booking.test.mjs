@@ -7,7 +7,7 @@ import {LOCATION, ghlClient} from '../lib/yelp-agent/ghl-client.mjs';
 import {commitBooking} from '../lib/ghl-booking.mjs';
 import {TEST_CONTACT_TAG, createRestrictedTransport} from '../lib/agent-test/guard.mjs';
 import {TEST_BOOKING_TABLE, approveTestBooking, cancelTestBooking, listTestBookings} from '../lib/agent-test/bookings.mjs';
-import {bindSessionStore, createTestSession, deleteTestSession, loadTestSession, runTestTurn, saveTestSession} from '../lib/agent-test/run.mjs';
+import {bindSessionStore, createTestSession, deleteTestSession, describeTransportEntry, loadTestSession, runTestTurn, saveTestSession} from '../lib/agent-test/run.mjs';
 
 const NOW = '2026-12-07T13:00:00.000Z';
 const TOKEN = 'test-token-secret';
@@ -283,4 +283,75 @@ test('the dashboard distinguishes simulation from a real booking and does not la
  assert.match(migration, /CREATE TABLE IF NOT EXISTS agent_test_booking/);
  assert.equal(migration.includes(TEST_BOOKING_TABLE.split('\n')[0]), true);
  assert.equal(page.includes(TEST_CONTACT_TAG), false);
+ assert.match(page, /step\.httpStatus>0\?' · HTTP '/);
+ assert.doesNotMatch(page, /httpStatus!=null/);
+});
+
+function contactPayload() {
+ return {locationId: LOCATION, firstName: 'Yelp customer', source: 'Yelp', type: 'lead', tags: ['lux-yelp-ai'], phone: '+12025550134', email: 'pat@example.com'};
+}
+function realTransport(fetchImpl, trace = {reads: [], writes: []}) {
+ const permit = {appointment: false, cancelId: '', contactId: ''};
+ const transport = createRestrictedTransport({mode: 'real', outcome: 'success', overlay: {contacts: {}, notes: {}, appointments: []}, trace, fetchImpl, permit, now: () => NOW});
+ return {transport, permit, trace};
+}
+const contactUrl = 'https://services.leadconnectorhq.com/contacts/';
+function timeoutFetch(onSearch) {
+ let posts = 0;
+ const fetchImpl = async (url, init = {}) => {
+  const path = new URL(url).pathname;
+  const body = init.body ? JSON.parse(init.body) : null;
+  if (path === '/contacts/' || path === '/contacts') {
+   posts += 1;
+   const error = new Error('The operation was aborted due to timeout');
+   error.name = 'TimeoutError';
+   throw error;
+  }
+  return onSearch(body);
+ };
+ return {fetchImpl, posts: () => posts};
+}
+
+test('a timed-out contact write is reported as a live timeout', () => {
+ const described = describeTransportEntry({disposition: 'failed', status: 0, message: 'The operation was aborted due to timeout'});
+ assert.equal(described.transport, 'live');
+ assert.equal(described.status, 0);
+ assert.equal(described.disposition, 'failed');
+ assert.match(described.error, /timeout/);
+});
+
+test('a timed-out contact create reuses the test contact already stored in GoHighLevel', async () => {
+ const remote = timeoutFetch(body => {
+  const phone = (body?.filters || []).some(filter => filter.field === 'phone');
+  return phone ? http(200, {contacts: [{id: 'test-contact-late', phone: '+12025550134', email: 'pat@example.com', tags: [TEST_CONTACT_TAG]}]}) : http(200, {contacts: []});
+ });
+ const {transport, permit, trace} = realTransport(remote.fetchImpl);
+ const response = await transport(contactUrl, {method: 'POST', headers: {Authorization: 'Bearer test'}, body: JSON.stringify(contactPayload())});
+ const data = await response.json();
+ assert.equal(response.status, 200);
+ assert.equal(data.contact.id, 'test-contact-late');
+ assert.equal(remote.posts(), 1);
+ assert.equal(permit.contactId, 'test-contact-late');
+ const described = describeTransportEntry(trace.writes.at(-1));
+ assert.equal(described.transport, 'live');
+ assert.equal(described.status, 200);
+ assert.match(described.error, /already in GoHighLevel/);
+});
+
+test('a timed-out contact create that did not land is not sent again', async () => {
+ const remote = timeoutFetch(() => http(200, {contacts: []}));
+ const {transport, trace} = realTransport(remote.fetchImpl);
+ await assert.rejects(() => transport(contactUrl, {method: 'POST', headers: {Authorization: 'Bearer test'}, body: JSON.stringify(contactPayload())}), /Nothing was booked/);
+ assert.equal(remote.posts(), 1);
+ const described = describeTransportEntry(trace.writes.at(-1));
+ assert.equal(described.transport, 'live');
+ assert.equal(described.status, 0);
+ assert.equal(described.disposition, 'failed');
+});
+
+test('a timed-out contact create does not adopt an existing customer', async () => {
+ const remote = timeoutFetch(() => http(200, {contacts: [{id: 'customer-1', phone: '+12025550134', email: 'pat@example.com', tags: ['customer']}]}));
+ const {transport} = realTransport(remote.fetchImpl);
+ await assert.rejects(() => transport(contactUrl, {method: 'POST', headers: {Authorization: 'Bearer test'}, body: JSON.stringify(contactPayload())}), /existing customer/);
+ assert.equal(remote.posts(), 1);
 });
