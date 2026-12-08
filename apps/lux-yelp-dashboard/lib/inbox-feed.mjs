@@ -29,8 +29,7 @@ export async function ensureInboxSchema(db) {
  if (!db || ready.has(db)) return;
  const existing = await one(db, "SELECT name FROM sqlite_master WHERE type='trigger' AND name='inbox_guard_check'");
  if (!existing) {
-  if (typeof db.exec === 'function') await db.exec(SCHEMA.join(';\n') + ';');
-  else for (const statement of SCHEMA) await run(db, statement);
+  for (const statement of SCHEMA) await run(db, statement);
  }
  ready.add(db);
 }

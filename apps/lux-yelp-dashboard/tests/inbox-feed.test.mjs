@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {SCHEMA} from '../lib/inbox-schema.mjs';
-import {FOLLOW_UP_SQL, advanceInboxBackfill, actionableFollowUps, drainDirty, listInbox, loadLeadConversation, notificationChanges, projectLead, readChanges, readThread} from '../lib/inbox-feed.mjs';
+import {FOLLOW_UP_SQL, advanceInboxBackfill, actionableFollowUps, drainDirty, ensureInboxSchema, listInbox, loadLeadConversation, notificationChanges, projectLead, readChanges, readThread} from '../lib/inbox-feed.mjs';
 import {InboxEvents, socketAllowed} from '../lib/inbox-events.mjs';
 
 function database() {
@@ -60,6 +60,23 @@ CREATE TABLE attention_queue (id text primary key, value text not null, revision
 function put(raw, key, value) {
  raw.prepare('INSERT INTO cache(key,value) VALUES(?,?)').run(key, JSON.stringify(value));
 }
+
+test('inbox setup sends each statement on its own', async () => {
+ const raw = new DatabaseSync(':memory:');
+ raw.exec(`CREATE TABLE cache (key text primary key, value text not null);
+CREATE TABLE feedback (id text primary key, conversation_id text not null, text text not null, rating text not null, created text not null, reviewer text not null);
+CREATE TABLE attention_queue (id text primary key, value text not null, revision text not null);`);
+ const db = {
+  prepare(sql) {
+   const stmt = raw.prepare(sql);
+   return {bind() {return {async run() {stmt.run();}, async first() {return stmt.get() || null;}};}};
+  },
+  exec() {throw new Error('schema setup must not use exec');},
+ };
+ await ensureInboxSchema(db);
+ assert.equal(raw.prepare("SELECT name FROM sqlite_master WHERE name='cache_lead'").get().name, 'cache_lead');
+ assert.equal(raw.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name='inbox_guard_check'").get().name, 'inbox_guard_check');
+});
 
 test('the migration matches the runtime schema', () => {
  const file = fs.readFileSync(new URL('../drizzle/0005_inbox_feed.sql', import.meta.url), 'utf8');

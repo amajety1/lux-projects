@@ -3,7 +3,6 @@ import {readFileSync} from 'node:fs';
 import {BUSINESS, createWorkflow} from '../yelp-agent/workflow.mjs';
 import {ghlClient} from '../yelp-agent/ghl-client.mjs';
 import {VERSION} from '../yelp-agent/agent.mjs';
-const pricing = JSON.parse(readFileSync(new URL('../yelp-agent/pricing.json', import.meta.url), 'utf8'));
 import {OUTCOMES, createRestrictedTransport, isSyntheticId} from './guard.mjs';
 import {ensureAgentTestTable} from './schema.mjs';
 
@@ -123,16 +122,19 @@ function jobError(state) {
 
 /**
  * @param {ReturnType<typeof createTestSession>} state
- * @param {{text?: string, token?: string, fetchImpl?: typeof fetch, complete?: (messages: unknown) => Promise<string>, draft?: (input: {messages: unknown}) => Promise<unknown>, now?: () => string, pause?: () => Promise<void>}} [options]
+ * @param {{text?: string, token?: string, fetchImpl?: typeof fetch, complete?: (messages: unknown) => Promise<string>, draft?: (input: {messages: unknown}) => Promise<unknown>, pricing?: object, now?: () => string, pause?: () => Promise<void>}} [options]
  */
-export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, now = () => new Date().toISOString(), pause = async () => {}} = {}) {
+function loadPricing() {
+ return JSON.parse(readFileSync(new URL('../yelp-agent/pricing.json', import.meta.url), 'utf8'));
+}
+export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, pricing, now = () => new Date().toISOString(), pause = async () => {}} = {}) {
  if (!state?.leadId?.startsWith('simlead')) throw Error('The test session is missing its synthetic lead.');
  if (!token) throw Error('GoHighLevel is not connected.');
  const trace = {reads: [], writes: []};
  const transport = createRestrictedTransport({mode: state.mode, outcome: state.outcome, overlay: state.overlay, trace, fetchImpl, now});
  const api = ghlClient(token, transport);
  const store = bindSessionStore(state);
- const workflow = createWorkflow({api, store, pricing, mode: 'production', complete, draft, now, pause});
+ const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause});
  const eventId = 'simevent' + String(++state.eventCount) + randomBytes(4).toString('hex');
  const event = {businessId: BUSINESS, leadId: state.leadId, eventId, userType: 'CONSUMER', text: String(text || ''), at: now()};
  let prepared = null;

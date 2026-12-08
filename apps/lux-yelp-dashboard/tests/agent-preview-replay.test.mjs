@@ -23,7 +23,8 @@ function harness({replay}={}){
   sessionStorage:{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)},
   fetch:async(url,opts)=>{
    requests.push({url,body:JSON.parse(opts.body)});
-   return {status:200,ok:true,json:async()=>({sessionId:'ats'+'a'.repeat(24),reply:'Test reply only',result:{status:'awaiting_human_review',candidate:{reply:'Test reply only',handoff:false}},version:'test-version',elapsedMs:12,mode:'blocked',writes:[],reads:[],calendar:{queried:false,calls:[]},understood:{},delivery:{yelp:'not-sent',followUpScheduled:false},noRealAppointment:true})};
+   const data={sessionId:'ats'+'a'.repeat(24),reply:'Test reply only',result:{status:'awaiting_human_review',candidate:{reply:'Test reply only',handoff:false}},version:'test-version',elapsedMs:12,mode:'blocked',writes:[],reads:[],calendar:{queried:false,calls:[]},understood:{},delivery:{yelp:'not-sent',followUpScheduled:false},noRealAppointment:true};
+   return {status:200,ok:true,json:async()=>data,text:async()=>JSON.stringify(data)};
   },
   setTimeout,clearTimeout
  });

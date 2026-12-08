@@ -62,7 +62,7 @@ export async function agentPreview(req: Request, user: PreviewUser) {
  const draft = ({messages}: {messages: unknown}) => draftWithNotes({messages, notes: pricingNotes, complete, fingerprint: fingerprint(pricing), model, manualDraft: undefined});
  let report;
  try {
-  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, now: () => new Date().toISOString()});
+  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, pricing, now: () => new Date().toISOString()});
  } catch (error) {
   const message = error instanceof Error ? error.message : 'The test turn stopped.';
   return json({error: message, customerMessagesSent: 0, crmWrites: 0, noRealAppointment: true}, 409);
