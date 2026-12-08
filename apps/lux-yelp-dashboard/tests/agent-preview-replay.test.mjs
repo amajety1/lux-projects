@@ -48,7 +48,7 @@ test('inbox replay auto-starts the customer form on the test page',async()=>{
  assert.deepEqual(p.requests[0].body,{op:'turn',sessionId:'',mode:'simulated',outcome:'success',text:formText,label:'Form Customer'});
 });
 
-const ready='Question: What is your location postcode? Answer: 20646\n\nQuestion: What is your availability status? Answer: Specific dates\n\nQuestion: What are your availability dates? Answer: tomorrow at 10:00\n\nQuestion: What kind of service are you looking for? Answer: window tint\n\nQuestion: Any additional information? Answer: I want window tint tomorrow at 10:00. My phone is 202-555-0134 and email is pat@example.com.\n\nQuestion: What kind of car do you have? Answer: Honda\n\nQuestion: What model and year is your vehicle? Answer: Civic 2022';
+const ready='Question: What is your location postcode? Answer: 20646\n\nQuestion: What is your availability status? Answer: FLEXIBLE\n\nQuestion: What kind of service are you looking for? Answer: window tint\n\nQuestion: Any additional information? Answer: My phone is 202-555-0134 and email is pat@example.com.\n\nQuestion: What kind of car do you have? Answer: Honda\n\nQuestion: What model and year is your vehicle? Answer: Civic 2022';
 
 test('Send form posts the prefilled Yelp request, and start over clears that session',async()=>{
  const p=harness();

@@ -238,7 +238,7 @@ test('the test page and inbox copy a conversation without sending it', () => {
  assert.match(page, /value="window tint"/);
  assert.match(page, /value="Honda"/);
  assert.match(page, /value="Civic 2022"/);
- assert.match(page, /value="tomorrow at 10:00"/);
+ assert.doesNotMatch(page, /for="dates"|tomorrow at 10:00/);
  assert.match(page, /value="202-555-0134"/);
  assert.match(page, /value="pat@example.com"/);
  assert.doesNotMatch(page, /Your message as the customer|Your feedback on this conversation|Additional information/);

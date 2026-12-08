@@ -58,6 +58,30 @@ test('a notes answer becomes a sendable draft', async () => {
  assert.equal(draft.candidate.evidence[0].verified, true);
 });
 
+test('a quote asks about the service and does not ask for dates', async () => {
+ const form = 'Question: What kind of service are you looking for?\nAnswer: window tint\n\nQuestion: What kind of car do you have?\nAnswer: Honda\n\nQuestion: What model and year is your vehicle?\nAnswer: Civic 2022';
+ let calls = 0;
+ const rewritten = await answerQuestion({
+  messages: [{ role: 'user', content: form }],
+  notes,
+  complete: async () => {
+   calls += 1;
+   if (calls === 1) return JSON.stringify({ reply: 'Full-car tint is $250 with PUREMAX Carbon. Which windows would you like tinted, and what dates work for you?', citations: [] });
+   return JSON.stringify({ reply: 'Full-car tint is $250 with PUREMAX Carbon, $400 with MEGAMAX Nano Ceramic, or $500 with LLUMAR IRX Nano Ceramic. Which windows would you like tinted?', citations: [] });
+  },
+ });
+ assert.equal(calls, 2);
+ assert.match(rewritten.reply, /Which windows/);
+ assert.doesNotMatch(rewritten.reply, /dates work|what day|drop-off|come in/i);
+ const stripped = await answerQuestion({
+  messages: [{ role: 'user', content: form }],
+  notes,
+  complete: async () => JSON.stringify({ reply: 'Full-car tint is $250. What dates work for you?', citations: [] }),
+ });
+ assert.match(stripped.reply, /\$250/);
+ assert.doesNotMatch(stripped.reply, /dates work/i);
+});
+
 test('an inbox draft follows Lux instead of answering the form again', async () => {
  const messages = [{ role: 'user', content: 'How much is tint?' }, { role: 'assistant', content: 'Full car tint starts at $250.' }];
  assert.deepEqual(messagesForDraft(messages, { instructions: '', currentDraft: '' }), messages);
