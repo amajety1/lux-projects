@@ -15,7 +15,7 @@ function harness({replay}={}){
  ['new','retry','download','send','message','submitIntake','status','thread','intake','startArea','notes','heldContinue','replayBanner','chat','formMode','chatMode','share','startChatHelp'].forEach(get);
  get('chat').requestSubmit=()=>get('chat').onsubmit({preventDefault(){}});
  get('intake').reset=()=>{};
- const document={getElementById:get,querySelectorAll:s=>s==='[data-example]'?[]:[],createElement:()=>({className:'',textContent:'',children:[],append(...c){this.children.push(...c)},remove(){}})};
+ const document={getElementById:get,querySelectorAll:s=>s==='[data-example]'?[]:[],createElement:()=>({className:'',textContent:'',dataset:{},children:[],append(...c){this.children.push(...c)},replaceChildren(){this.children=[]},remove(){},addEventListener(){}})};
  const ctx=vm.createContext({
   document,console,JSON,Date,Blob:class{constructor(parts){this.parts=parts}},URL:{createObjectURL:()=>'blob:test',revokeObjectURL(){}},
   location:{origin:'https://lux.test',href:'https://lux.test/test-agent'},
@@ -60,7 +60,8 @@ test('Send form posts the prefilled Yelp request, and start over clears that ses
  assert.equal(p.get('chat').hidden,false);
  assert.equal(p.get('thread').children.length,2);
  assert.equal(p.get('thread').children[1].children[1].textContent,'Test reply only');
- assert.equal(p.get('thread').children[1].children.length,2);
+ assert.equal(p.get('thread').children[1].children.length,3);
+ assert.equal(p.get('thread').children[1].children[2].children[0].textContent,'Agent activity');
  assert.equal(p.get('status').textContent,'');
  p.get('restart').onclick();
  await p.settle(2);

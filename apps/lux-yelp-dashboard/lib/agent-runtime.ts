@@ -17,6 +17,7 @@ import {authorizeWithRetry} from './yelp-agent/authorize-retry.mjs';
 import {saveCustomerIdentity} from './customer-identity';
 import {formatEmail, formatPhone, relayEmail} from './customer-contact.mjs';
 import {scheduleAgentDelivery} from './follow-up-runtime';
+import {saveActivity} from './agent-activity.mjs';
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
 async function digest(s:string){return new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));}
 export async function agentRuntime(req:Request){
@@ -66,7 +67,8 @@ export async function agentRuntime(req:Request){
   const remaining=170000-(Date.now()-started);if(remaining<=0)throw Error('Inference deadline exceeded');
   return openaiComplete({key,model:answerModel,messages,signal:AbortSignal.timeout(remaining),transport});
  };
- const workflow=createWorkflow({api:ghlClient(settings.GHL_TOKEN,apiTransport),store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,draft:({messages})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel})});
+ const deployment=typeof (env as unknown as {CF_VERSION_METADATA?:{id?:string}}).CF_VERSION_METADATA?.id==='string'?(env as unknown as {CF_VERSION_METADATA?:{id?:string}}).CF_VERSION_METADATA?.id||'':'';
+ const workflow=createWorkflow({api:ghlClient(settings.GHL_TOKEN,apiTransport),store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,draft:({messages})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel}),activityDeployment:deployment,onActivity:async record=>{try{await saveActivity(db, record);}catch(error){console.error('activity', error instanceof Error?error.message:'failed');}}});
  try{
   if(input.op==='prepare'&&!settings.OPENAI_API_KEY?.trim())return json({error:'Answer model is not connected'},503);
   if(input.op==='reset-owned-test')return json(await resetOwnedTest({mode:settings.YELP_AGENT_MODE,leadId:input.leadId,api:ghlClient(settings.GHL_TOKEN),db,store}));

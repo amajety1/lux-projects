@@ -6,10 +6,11 @@ import {pricingNotes} from './pricing-notes';
 import pricing from './yelp-agent/pricing.json';
 import {OUTCOMES} from './agent-test/guard.mjs';
 import {createTestSession, deleteTestSession, loadTestSession, runTestTurn, saveTestSession} from './agent-test/run.mjs';
+import {loadActivity, saveActivity} from './agent-activity.mjs';
 
 const json = (data: unknown, status = 200) => Response.json(data, {status, headers: {'Cache-Control': 'no-store'}});
 type PreviewUser = {userId: string};
-type PreviewBody = {op?: string; sessionId?: string; mode?: string; outcome?: string; text?: string; label?: string; messages?: {role?: string; content?: string}[]};
+type PreviewBody = {op?: string; sessionId?: string; mode?: string; outcome?: string; text?: string; label?: string; activityId?: string; messages?: {role?: string; content?: string}[]};
 
 function customerText(body: PreviewBody) {
  if (typeof body.text === 'string' && body.text.trim()) return body.text.trim();
@@ -34,6 +35,14 @@ export async function agentPreview(req: Request, user: PreviewUser) {
  if (body.op === 'reset') {
   await deleteTestSession(db, body.sessionId, user.userId);
   return json({ok: true, customerMessagesSent: 0, crmWrites: 0});
+ }
+ if (body.op === 'thread' || body.op === 'activity') {
+  const state = body.sessionId ? await loadTestSession(db, body.sessionId, user.userId, new Date()) : null;
+  if (!state) return json({error: 'That test session expired or belongs to another person. Start a new test.'}, 404);
+  if (body.op === 'thread') return json({sessionId: state.id, turns: (state.turns || []).map((turn: {at?: string; eventId?: string; activityId?: string; text?: string; reply?: string}) => ({at: turn.at || '', eventId: turn.eventId || '', activityId: turn.activityId || '', text: turn.text || '', reply: turn.reply || ''}))});
+  const detail = await loadActivity(db, {id: String(body.activityId || ''), scope: 'test:' + state.id});
+  if (!detail) return json({recorded: false, error: 'No activity was recorded for this reply. Earlier turns were not traced.'}, 404);
+  return json(detail);
  }
  const settings = env as unknown as {OPENAI_API_KEY?: string; OPENAI_MODEL?: string; GHL_TOKEN?: string};
  const apiKey = settings.OPENAI_API_KEY?.trim();
@@ -68,6 +77,12 @@ export async function agentPreview(req: Request, user: PreviewUser) {
   return json({error: message, customerMessagesSent: 0, crmWrites: 0, noRealAppointment: true}, 409);
  }
  await saveTestSession(db, state, now);
+ const activity = report.activity;
+ delete report.activity;
+ if (activity) {
+  try { await saveActivity(db, activity); }
+  catch (error) { console.error('activity', error instanceof Error ? error.message : 'failed'); }
+ }
  return json({
   ...report,
   sessionId: state.id,

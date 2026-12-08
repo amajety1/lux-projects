@@ -5,6 +5,7 @@ import {ghlClient} from '../yelp-agent/ghl-client.mjs';
 import {VERSION} from '../yelp-agent/agent.mjs';
 import {OUTCOMES, createRestrictedTransport, isSyntheticId} from './guard.mjs';
 import {ensureAgentTestTable} from './schema.mjs';
+import {deleteActivityScope} from '../agent-activity.mjs';
 
 const SESSION_MS = 6 * 60 * 60 * 1000;
 const statePrefix = 'LUX_YELP_STATE_V1:';
@@ -138,6 +139,17 @@ function calendarReport(reads) {
   error: failed ? failed.error : '',
  };
 }
+function transportMode(trace, cursor) {
+ const write = trace.writes.length > cursor.writes ? trace.writes.at(-1) : null;
+ const read = trace.reads.length > cursor.reads ? trace.reads.at(-1) : null;
+ cursor.writes = trace.writes.length;
+ cursor.reads = trace.reads.length;
+ const entry = write || read;
+ if (!entry) return {transport: 'live'};
+ if (entry.disposition) return {disposition: entry.disposition, transport: entry.disposition === 'simulated' ? 'simulated' : 'blocked', status: entry.disposition === 'simulated' ? 200 : 409, error: entry.message || ''};
+ const simulated = entry.source === 'simulated';
+ return {transport: simulated ? 'simulated' : 'live', status: Number.isInteger(entry.status) ? entry.status : 0, error: entry.error || ''};
+}
 function jobError(state) {
  const jobs = Object.entries(state.values).filter(([key]) => key.startsWith('agent-job:')).map(([, value]) => value);
  return jobs.sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))[0]?.error || '';
@@ -154,10 +166,12 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
  if (!state?.leadId?.startsWith('simlead')) throw Error('The test session is missing its synthetic lead.');
  if (!token) throw Error('GoHighLevel is not connected.');
  const trace = {reads: [], writes: []};
+ const cursor = {reads: 0, writes: 0};
  const transport = createRestrictedTransport({mode: state.mode, outcome: state.outcome, overlay: state.overlay, trace, fetchImpl, now});
  const api = ghlClient(token, transport);
  const store = bindSessionStore(state);
- const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause});
+ let activityRecord = null;
+ const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause, activityScope: 'test:' + state.id, callSource: () => transportMode(trace, cursor), onActivity: record => { activityRecord = record; }});
  const eventId = 'simevent' + String(++state.eventCount) + randomBytes(4).toString('hex');
  const event = {businessId: BUSINESS, leadId: state.leadId, eventId, userType: 'CONSUMER', text: String(text || ''), at: now()};
  let prepared = null;
@@ -215,8 +229,10 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
    note: 'Live rows are real GoHighLevel reads. Simulated appointment responses are not proof that GoHighLevel accepted a booking. No real appointment exists.',
   },
  };
- state.turns.push({at: now(), eventId, reply, simulatedBooking, error: thrown});
+ state.turns.push({at: now(), eventId, text: String(text || '').slice(0, 4000), reply, activityId: activityRecord?.id || '', simulatedBooking, error: thrown});
  if (state.turns.length > 30) state.turns.splice(0, state.turns.length - 30);
+ report.activityId = activityRecord?.id || '';
+ report.activity = activityRecord;
  return report;
 }
 
@@ -241,4 +257,6 @@ export async function deleteTestSession(db, id, owner) {
  await ensureAgentTestTable(db);
  if (!/^ats[a-f0-9]{24}$/.test(String(id || ''))) return;
  await db.prepare('DELETE FROM agent_test_session WHERE id=? AND owner=?').bind(id, owner).run();
+ try { await deleteActivityScope(db, 'test:' + id); }
+ catch { /* activity storage is separate from the session row */ }
 }

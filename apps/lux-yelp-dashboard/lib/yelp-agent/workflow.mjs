@@ -10,6 +10,7 @@ import {readAvailability} from '../availability.mjs';
 import {linkDecision} from '../contact-link.mjs';
 import {migrateVerified} from '../conversation-understanding.mjs';
 import {handleCustomerTurn} from './customer-turn.mjs';
+import {createActivity, recordGhlCall} from '../agent-activity.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -19,8 +20,16 @@ function validEvent(e,mode){
  if(!['test','production'].includes(mode)||e.businessId!==BUSINESS||e.userType!=='CONSUMER'||!/^[-_A-Za-z0-9]{1,100}$/.test(e.leadId||'')||typeof e.eventId!=='string'||!e.eventId.trim()||e.eventId.length>200||typeof e.text!=='string'||!e.text.trim()||e.text.length>8000||typeof (e.original||'')!=='string'||(e.original||'').length>8000)throw Error('Invalid Yelp event');
  if(mode==='test'&&e.leadId!==DUMMY)throw Error('Only the owned dummy lead is enabled');
 }
-export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms))}){
+export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms)),onActivity,callSource,activityScope,activityDeployment}={}){
  const source=fingerprint(pricing);
+ let activity=null;
+ const api=(path,method,body)=>recordGhlCall(rawApi,activity,path,method,body,callSource);
+ async function publishActivity(){
+  const record=activity?.export();
+  activity=null;
+  if(!record||typeof onActivity!=='function')return;
+  try{await onActivity(record);}catch(error){console.error('activity', error instanceof Error?error.message:'failed');}
+ }
  function identityError(check){const error=Error('Lead contact identity mismatch: '+check);error.contactCheck=check;return error;}
  function missingContact(){const error=Error('Lead contact not found yet');error.contactCheck='missing';error.retryable=true;return error;}
  function validateContact(c,lead,expectedId){
@@ -183,7 +192,9 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
  const response=j=>j.phase==='ready'?{action:'reply',plan_json:JSON.stringify({job_key:j.key,reply:j.reply,leadId:j.leadId,eventId:j.eventId,version:VERSION}),receipts_json:'[]',contact_id:j.contactId,lead_id:j.leadId,event_id:j.eventId,lock_key:j.key,history_context:'',choices:'No question selection required'}:suppressed(j.leadId,j.phase);
  async function prepare(e){
   validEvent(e,mode);const key='agent-job:'+hash(JSON.stringify([BUSINESS,e.leadId,e.eventId]));
-  const existing=await store.get(key);if(existing)return response(existing);
+  activity=createActivity({scope:activityScope||('lead:'+e.leadId),eventId:'reply:'+e.eventId,agentVersion:VERSION,at:now(),deployment:activityDeployment||''});
+  try{
+  const existing=await store.get(key);if(existing){activity.early('prepare','This event already had a job. The turn was not run again.');return response(existing);}
   const eventAt=Number.isFinite(Date.parse(e.at||''))?new Date(e.at).toISOString():'';
   const receivedAt=now();
   const current={...e,receivedAt,...(eventAt?{at:eventAt}:{})};
@@ -198,6 +209,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    if(tagged.length>1)throw Error('Ambiguous lead contact');
    c=tagged[0]||null;s=await openLead(e.leadId,c);if(c)j.contactId=c.id;
    if(s.processedEventIds.includes(e.eventId)){
+    activity.early('prepare','This event was already handled. No new appointment request was attempted.');
     j.phase='suppressed';await store.set(key,j);await store.release(lock,key);return response(j);
    }
    if(!s.messages.length&&e.original&&e.original!==e.text)s.messages.push({role:'user',content:e.original});
@@ -207,6 +219,7 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     if(!c){c=await createShell(e.leadId,eventFacts.displayName);j.contactId=c.id;}
     rememberIdentity(s,c);
     if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
+    activity.early('prepare','A newer customer message arrived. This turn stopped before an appointment request.');
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,'Ready to reply');await store.release(lock,key);return response(j);
    }
    const folded=foldOlderEvents(s.messages,incoming,current);
@@ -227,9 +240,10 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
     if(!c){c=await createShell(e.leadId,eventFacts.displayName);j.contactId=c.id;}
     rememberIdentity(s,c);
     if(!s.processedEventIds.includes(e.eventId))s.processedEventIds.push(e.eventId);
+    activity.early('prepare',s.stopped?'The conversation is stopped. No appointment request was attempted.':'The bot is paused. No appointment request was attempted.');
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
-   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:()=>loadLiveSchedule(api,new Date(now())),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:request=>commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id},now:new Date(now())})});
+   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),activity,resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:()=>loadLiveSchedule(api,new Date(now())),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:request=>commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id},now:new Date(now())})});
    c=turn.contact||c;j.availabilityOnly=!!turn.availabilityOnly;if(!c&&!j.availabilityOnly)throw Error('Lead contact not found yet');j.contactId=c?.id||'';s.verified=turn.verified||s.verified;
    s.contact={phoneDeclined:!!s.verified.phoneRefused,emailDeclined:!!s.verified.emailRefused,askedPhone:!!(s.verified.phone||s.verified.phoneRefused),askedEmail:!!(s.verified.email||s.verified.emailRefused)};
    s.scheduling={service:s.verified.service||'',preference:s.verified.preference||null,offers:s.verified.offers||[],specialConfirmed:!!s.verified.specialConfirmed};
@@ -255,20 +269,23 @@ export function createWorkflow({api,store,pricing,complete,reviewComplete,draft=
    }else{s.processedEventIds.push(e.eventId);delete s.pending;}
    await save(c,s,{contact:!j.availabilityOnly});
    // A manual reply may have cancelled this draft while it was being written.
-   if(!await store.completeDraft(key,j)){delete s.pending;await save(c,s,{contact:!j.availabilityOnly});await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
+   if(!await store.completeDraft(key,j)){activity.early('prepare','The draft was cancelled before delivery. No further appointment request was attempted.');delete s.pending;await save(c,s,{contact:!j.availabilityOnly});await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
    await snapshot(j,s,j.phase==='stopped'?'Opted out':j.attentionDelivered?'Human follow-up':'Ready to reply');
    if(j.phase!=='ready')await store.release(lock,key);return response(j);
   }catch(error){
    const message=String(error?.message||error);
    // A send already in flight must be retried later, not recorded as a failed turn.
-   if(/already being delivered/i.test(message)){await store.release(lock,key);throw error;}
-   const current=await store.get(key);
-   if(current?.phase==='cancelled'){await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
+   if(/already being delivered/i.test(message)){activity?.caught('prepare', error);await store.release(lock,key);throw error;}
+   const currentJob=await store.get(key);
+   if(currentJob?.phase==='cancelled'){activity?.early('prepare','The draft was cancelled before delivery. No further appointment request was attempted.');await store.release(lock,key);return suppressed(e.leadId,'Stale draft cancelled');}
+   activity?.caught('prepare', error);
    j.phase='failed';j.error=message;
    // A failure answers this turn only. It does not pause the next customer message.
    if(c&&s){try{await alert(j,s,'Automatic reply failed: '+j.error);delete s.pending;await save(c,s);await snapshot(j,s,'Human follow-up');}catch{j.alertFailed=true;}}
    await store.set(key,j);await store.release(lock,key);throw Error('Yelp turn held for internal review');
   }
+  }catch(error){activity?.caught('prepare', error);throw error;}
+  finally{await publishActivity();}
  }
  async function authorize(key,{inspect=false}={}){
   const j=await store.get(key);if(!j||j.phase!=='ready'||j.fingerprint!==source)return suppressed(j?.leadId||'','Draft is not ready to send');
