@@ -24,7 +24,8 @@ export async function yelpInbound(req:Request){
   const db=env.DB!,key='yelp-inbound:'+hash(JSON.stringify([v.leadId,v.eventId]));
   if(await db.prepare('SELECT key FROM cache WHERE key=?').bind(key).first())return json({recorded:true,duplicate:true});
   const cacheKey='yelp-thread:'+v.leadId,row=await db.prepare('SELECT value FROM cache WHERE key=?').bind(cacheKey).first<{value:string}>();
-  let c=row?JSON.parse(row.value):null;if(!c){const saved=await db.prepare("SELECT value FROM cache WHERE key='conversations'").first<{value:string}>();c=saved?JSON.parse(saved.value).conversations.find((x:any)=>x.leadId===v.leadId):null;}
+  let c=row?JSON.parse(row.value):null;
+  if(!c){try{const {loadLeadConversation}=await import('./inbox-feed.mjs');c=await loadLeadConversation(db,v.leadId);}catch(error){if(!/no such table/i.test(String((error as Error)?.message||error)))throw error;}}
   const now=new Date().toISOString(),message={role:v.role,content:typeof v.text==='string'?v.text:'',attachments:attachmentsOf(v),eventId:v.eventId,receivedAt:now,...(v.at?{at:new Date(v.at).toISOString()}:{})};
   c=c||{id:'yelp:'+v.leadId,leadId:v.leadId,source:v.leadId===DUMMY?'test':'live',contactId:'',name:typeof v.customerName==='string'?v.customerName.slice(0,150):'Yelp customer',messages:[],updated:now,events:0,pending:false,status:'Human follow-up'};
   const known=c.messages.some((m:any)=>m.eventId===v.eventId);

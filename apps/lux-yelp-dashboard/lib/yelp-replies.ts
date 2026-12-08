@@ -1,4 +1,5 @@
 import {readChat,messageWrites} from './chat-store';
+import {pendingReplies} from './inbox-feed.mjs';
 import {env} from 'cloudflare:workers';
 import {BUSINESS,DUMMY,hash,validateReply,publicJob,validReceipt} from './yelp-reply-policy.mjs';
 import {newAttention} from './attention-policy.mjs';
@@ -27,13 +28,13 @@ const safeHook=(url?:string)=>{try{const u=new URL(url||'');return u.protocol===
 export async function yelpReplies(req:Request,user:{userId:string},conversations:any[]){
  const settings=config();
  if(req.method==='GET'){
-  const rows=await env.DB!.prepare("SELECT value FROM cache WHERE key LIKE 'manual-reply:%'").all<{value:string}>();
-  return json({connected:safeHook(settings.YELP_REPLY_HOOK)&&settings.YELP_REPLY_MODE==='live'&&settings.YELP_INBOUND_CONNECTED==='true',inboundConnected:settings.YELP_INBOUND_CONNECTED==='true',mode:settings.YELP_REPLY_MODE||'disconnected',jobs:rows.results.map(r=>publicJob(JSON.parse(r.value))).sort((a:any,b:any)=>b.updated.localeCompare(a.updated))});
+  const jobs=await pendingReplies(env.DB);
+  return json({connected:safeHook(settings.YELP_REPLY_HOOK)&&settings.YELP_REPLY_MODE==='live'&&settings.YELP_INBOUND_CONNECTED==='true',inboundConnected:settings.YELP_INBOUND_CONNECTED==='true',mode:settings.YELP_REPLY_MODE||'disconnected',jobs:jobs.map(job=>publicJob(job)).sort((a:any,b:any)=>String(b.updated||'').localeCompare(String(a.updated||'')))});
  }
  if(!safeHook(settings.YELP_REPLY_HOOK))return json({error:'The Yelp sending connection is not configured yet.'},503);
  if(settings.YELP_REPLY_MODE==='live'&&settings.YELP_INBOUND_CONNECTED!=='true')return json({error:'Incoming Yelp message sync must be connected before sending to customers.'},503);
  try{
-  const raw=await req.text();if(raw.length>10000)return json({error:'Reply is too long.'},413);const input=JSON.parse(raw),c=conversations.find(c=>c.id===input.id);
+  const raw=await req.text();if(raw.length>10000)return json({error:'Reply is too long.'},413);const input=JSON.parse(raw);const listed=conversations.find(c=>c.id===input.id);const c=listed||(typeof input.id==='string'&&input.id.startsWith('yelp:')?await readChat(input.id.slice(5)):null);
   const current=c?await thread(c.leadId,c):null,text=validateReply(current,input,settings.YELP_REPLY_MODE||'test');
   const id='manual-reply:'+input.requestId,old=await get(id);if(old){if(old.conversationId!==c.id||old.text!==text)return json({error:'Send request conflicts with an earlier reply.'},409);return json({job:publicJob(old)})}
   const now=new Date().toISOString(),claimToken=crypto.randomUUID()+crypto.randomUUID();

@@ -1,7 +1,7 @@
 import {env} from 'cloudflare:workers';
 import {newAttention,updateAttention} from './attention-policy.mjs';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
-import {releaseAccidentalHold} from './yelp-agent/attention-gate.mjs';
+import {loadLeadConversation} from './inbox-feed.mjs';
 import {cancelLeadFollowUps} from './follow-up-runtime';
 const json=(v:unknown,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store'}});
 async function syncPause(conversation:any,paused:boolean){
@@ -14,19 +14,14 @@ export async function attention(req:Request,user:{userId:string},conversations:a
  try{
   const db=env.DB!;
   if(req.method==='GET'){
-   const rows=await db.prepare('SELECT value,revision FROM attention_queue').all<{value:string,revision:number}>();
-   const now=new Date().toISOString(),items=[];
-   for(const r of rows.results){
-    let item=JSON.parse(r.value);const released=releaseAccidentalHold(item,now);
-    if(released){const saved=await db.prepare('UPDATE attention_queue SET value=?,revision=? WHERE id=? AND CAST(revision AS INTEGER)=?').bind(JSON.stringify(released),String(released.revision),item.id,r.revision).run();if(saved.meta.changes)item=released;}
-    items.push(item);
-   }
+   const rows=await db.prepare('SELECT value FROM attention_queue').all<{value:string}>();
+   const items=rows.results.map(r=>JSON.parse(r.value));
    return json({items,automaticAlertsConnected:false,yelpSendingConnected:false});
   }
   if(!req.headers.get('content-type')?.startsWith('application/json'))return json({error:'JSON required'},415);
   const raw=await req.text();if(raw.length>12000)return json({error:'Request is too large'},413);
   const input=JSON.parse(raw);if(typeof input.id!=='string'||input.id.length>250)return json({error:'Conversation required'},400);
-  const conversation=conversations.find(c=>c.id===input.id);if(!conversation)return json({error:'Conversation not found'},404);
+  const conversation=conversations.find(c=>c.id===input.id)||(typeof input.id==='string'&&input.id.startsWith('yelp:')?await loadLeadConversation(db,input.id.slice(5)):null);if(!conversation)return json({error:'Conversation not found'},404);
   const now=new Date().toISOString();
   if(input.action==='flag'){
    const item=newAttention(conversation,input,user.userId,now);

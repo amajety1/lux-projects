@@ -246,6 +246,8 @@ export async function pumpFollowUps({list, loadContext, cas, complete, deliver, 
    continue;
   }
   if (record.status === 'scheduled' && started >= limit) continue;
+  if (record.status === 'sent' || record.status === 'cancelled' || record.status === 'failed') {results.push({id: record.id, action: 'skip'}); continue;}
+  if (record.status === 'scheduled' && Date.parse(record.dueAt) > Date.parse(clock)) {results.push({id: record.id, action: 'wait'}); continue;}
   const ctx = await loadContext(record);
   const decision = classify(record, ctx, clock);
   if (decision.action === 'wait' || decision.action === 'skip') {results.push({id: record.id, action: decision.action}); continue;}

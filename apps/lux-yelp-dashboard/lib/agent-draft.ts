@@ -14,7 +14,8 @@ export async function agentDraft(req:Request,user:{userId:string},readThreads:()
  if(!req.headers.get('content-type')?.startsWith('application/json'))return json({error:'JSON required'},415);
  const raw=await req.text();if(raw.length>16000)return json({error:'Draft instructions are too long.'},413);
  let input:any;try{input=JSON.parse(raw);if(!input||typeof input.id!=='string')throw Error()}catch{return json({error:'Invalid draft request.'},400)}
- const c=(await readThreads()).find(c=>c.id===input.id);
+ const listed=(await readThreads()).find(c=>c.id===input.id);
+ const c=listed||(input.id.startsWith('yelp:')?await (await import('./inbox-feed.mjs')).loadLeadConversation(env.DB,input.id.slice(5)):null);
  if(!c)return json({error:'Yelp conversation not found.'},404);
  let prepared;try{prepared=prepareDraft(c,input)}catch(e){return json({error:(e as Error).message},409)}
  const settings=env as unknown as {OPENAI_API_KEY?:string;OPENAI_MODEL?:string};

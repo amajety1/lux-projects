@@ -3,6 +3,7 @@ import {ANSWER_MODEL, openaiComplete} from '../chatbot/openai.mjs';
 import {deliveryText, isExplicitPause} from './yelp-agent/attention-gate.mjs';
 import {BUSINESS, DUMMY, hash} from './yelp-reply-policy.mjs';
 import {buildFollowUpRecord, decideClaim, followUpRequest, freshConfirmation, isClosedConversation, publicFollowUp, pumpFollowUps, receiptAllowed} from './yelp-follow-up.mjs';
+import {actionableFollowUps} from './inbox-feed.mjs';
 
 type Db = {prepare: (sql: string) => any; batch: (statements: any[]) => Promise<unknown>};
 const json = (value: unknown, status = 200) => Response.json(value, {status, headers: {'Cache-Control': 'no-store'}});
@@ -15,7 +16,10 @@ async function readAttention(db: Db, leadId: string) {
  const row = await db.prepare('SELECT value FROM attention_queue WHERE id=?').bind('yelp:' + leadId).first<{value: string}>();
  return row ? JSON.parse(row.value) : null;
 }
-async function listRecords(db: Db) {
+async function listRecords(db: Db, now?: string) {
+ if (now) {
+  try {return await actionableFollowUps(db, now);} catch (error) {if (!/no such table/i.test(String((error as Error)?.message || error))) throw error;}
+ }
  const rows = await db.prepare("SELECT value FROM cache WHERE key LIKE 'follow-up:%'").all<{value: string}>();
  return rows.results.map((row: {value: string}) => JSON.parse(row.value));
 }
@@ -98,7 +102,7 @@ export async function runScheduledFollowUps(env: any) {
  const settings = env as {OPENAI_API_KEY?: string; OPENAI_MODEL?: string; YELP_REPLY_HOOK?: string; YELP_REPLY_MODE?: string; APP_ORIGIN?: string};
  const origin = settings.APP_ORIGIN || 'https://lux-yelp-dashboard.aniketmaj21.workers.dev';
  await pumpFollowUps({
-  list: () => listRecords(db),
+  list: () => listRecords(db, new Date().toISOString()),
   loadContext: (record: any) => contextFor(db, record),
   cas: (record: any, from: string, patch: any) => casRecord(db, record, from, patch),
   complete: async (messages: any) => openaiComplete({key: settings.OPENAI_API_KEY?.trim(), model: settings.OPENAI_MODEL || ANSWER_MODEL, messages, signal: AbortSignal.timeout(45000)}),

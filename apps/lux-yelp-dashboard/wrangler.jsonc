@@ -15,6 +15,12 @@
   "triggers": {
     "crons": ["* * * * *"]
   },
+  "durable_objects": {
+    "bindings": [{ "name": "INBOX_EVENTS", "class_name": "InboxEvents" }]
+  },
+  "migrations": [
+    { "tag": "v1-inbox-events", "new_sqlite_classes": ["InboxEvents"] }
+  ],
   "vars": {
     "YELP_AGENT_MODE": "production",
     "YELP_REPLY_MODE": "live",

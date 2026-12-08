@@ -134,6 +134,20 @@ test('an older timer for the same reply turn cannot send beside a newer one', as
  assert.equal(newer.status, 'queued');
 });
 
+test('completed and not-yet-due follow-ups do not load conversation context', async () => {
+ const sent = {...buildFollowUpRecord(price), status: 'sent', text: 'Still thinking about the tint?'};
+ const future = {...buildFollowUpRecord({...price, sourceId: 'agent-job:later'}), dueAt: '2026-07-20T14:00:00.000Z', text: 'Still thinking about the tint?'};
+ let loads = 0;
+ await pumpFollowUps({
+  async list() {return [sent, future];},
+  async loadContext() {loads += 1; return quiet;},
+  async cas() {throw new Error('terminal follow-ups are not rewritten');},
+  async deliver() {throw new Error('terminal follow-ups are not sent');},
+  now: () => '2026-07-15T20:00:00.000Z',
+ });
+ assert.equal(loads, 0);
+});
+
 test('a missed receipt becomes a visible failure and is not sent again', async () => {
  const records = [{...buildFollowUpRecord(price), status: 'uncertain', text: 'Still thinking about the tint?', updated: '2026-07-15T20:00:00.000Z'}];
  let calls = 0;

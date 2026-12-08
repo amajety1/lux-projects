@@ -13,9 +13,17 @@ of the original `chatgpt.site` deployment.
 - Deploy command: `npx wrangler deploy --config dist/server/wrangler.json`
 - Preview deployments: disabled
 
-`wrangler.jsonc` declares the real D1 binding. `build:cloudflare` selects that
-configuration without changing the original Sites build. The emitted Worker
-configuration lives at `dist/server/wrangler.json`.
+`wrangler.jsonc` declares the real D1 binding and the `INBOX_EVENTS` Durable
+Object. `build:cloudflare` copies both into `dist/server/wrangler.json`. The
+object class is `InboxEvents`, backed by SQLite storage (`new_sqlite_classes`,
+migration tag `v1-inbox-events`). It accepts hibernating WebSockets at
+`/api/inbox-live` and only fans out conversation ids and revisions.
+
+Apply D1 migration `drizzle/0005_inbox_feed.sql` before relying on the indexed
+inbox. The migration adds `inbox_summary`, `inbox_message`, `inbox_change`,
+and the lead index. It does not send Yelp messages. The existing minute cron
+backfills old conversations in resumable batches and then stops. Opening the
+dashboard does not import GoHighLevel.
 
 Store secrets in Cloudflare Worker settings, never in GitHub or build variables:
 `LOGIN_USERNAME`, `LOGIN_PASSWORD_HASH`, `LOGIN_SALT`, `GHL_TOKEN`, and `OPENAI_API_KEY`.

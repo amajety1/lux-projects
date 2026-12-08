@@ -36,6 +36,13 @@
       "when": 1796005216804,
       "tag": "0004_daily_ma_gnuci",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796697639497,
+      "tag": "0005_inbox_feed",
+      "breakpoints": true
     }
   ]
 }

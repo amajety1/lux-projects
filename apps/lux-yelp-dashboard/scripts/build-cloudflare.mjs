@@ -15,6 +15,8 @@ function ensureFollowUpCron() {
  if (!existsSync(path)) throw new Error("Cloudflare build did not emit dist/server/wrangler.json");
  const config = JSON.parse(readFileSync(path, "utf8"));
  config.triggers = {...(config.triggers || {}), crons: ["* * * * *"]};
+ config.durable_objects = {bindings: [{name: "INBOX_EVENTS", class_name: "InboxEvents"}]};
+ config.migrations = [{tag: "v1-inbox-events", new_sqlite_classes: ["InboxEvents"]}];
  if (!config.vars) config.vars = {};
  config.vars.APP_ORIGIN ||= "https://lux-yelp-dashboard.aniketmaj21.workers.dev";
  writeFileSync(path, JSON.stringify(config, null, 2) + "\n");
