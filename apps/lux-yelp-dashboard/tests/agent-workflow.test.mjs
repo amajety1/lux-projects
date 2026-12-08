@@ -657,13 +657,13 @@ test('the RAV4 conversation collects the vinyl consultation and then reads avail
    if(booking.type==='offer')return JSON.stringify({reply:`${booking.offers[0].label} is open for a ${booking.service} ${booking.purpose}. Should I book that?`});
    return JSON.stringify({reply:'Which detail is still missing for the consultation?'});
   }
-  return JSON.stringify({reply:'A vinyl wrap depends on the vehicle.'});
+  return JSON.stringify({action:'reply',reply:'A vinyl wrap for a similar vehicle starts around $400.',handoff:false,handoffReason:'',understood:{vehicle:'RAV4',request:'wrap',scope:'vehicle',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'comparable wrap'}]});
  }});
  const base={businessId:BUSINESS,leadId:RAV4,userType:'CONSUMER',customerName:'Aniket M.'};
  const form=await x.w.prepare({...base,eventId:'rav4-form',text:rav4Form});
  assert.equal(rav4State(x).verified.service,'vinyl');
- assert.match(JSON.parse(form.plan_json).reply,/consultation/i);
- assert.doesNotMatch(JSON.parse(form.plan_json).reply,/person at the shop will check the calendar/i);
+ assert.match(JSON.parse(form.plan_json).reply,/\$400/);
+ assert.doesNotMatch(JSON.parse(form.plan_json).reply,/day and time|drop it off|drop-off/i);
  clock='2026-12-07T16:37:00.000Z';
  const yes=await x.w.prepare({...base,eventId:'rav4-yes',text:'yes'});
  assert.equal(rav4State(x).verified.service,'vinyl');

@@ -14,7 +14,7 @@ Fields:
 service.key is one of tint, tintSpecial, detailing, ceramic, ecu, ppf, vinyl, custom, or empty. tintSpecial only when they explicitly mean the $199 tint special. Bare "ceramic" is ambiguous. PPF and vinyl visits are consultations unless they explicitly ask to drop the car off; still use key ppf or vinyl.
 preference.date and preference.time are your resolution of the customer's words into America/New_York. Leave them empty when they did not give a day or time. evidence is a short verbatim excerpt from the customer or the Yelp form.
 selection.accept is true only when the latest message explicitly chooses one offered slot.
-Set scheduling true when they are trying to visit, change a visit, or answer a scheduling question, including when saved state already has a service or time and this message continues it. A form answer such as availability status FLEXIBLE is not an appointment request and not a time. Leave preference empty and scheduling false unless the customer also asks to come in.`;
+Set scheduling true when they are trying to visit, change a visit, or answer a scheduling question, including when saved state already has a service or time and this message continues it. A completed Yelp intake form is the Question and Answer message. It asks for a quote. Set scheduling false and leave preference empty, even when an availability field is filled in. Still extract the service, phone, email, and name. A later message that asks to come in, book, or gives a day or time is the scheduling request.`;
 
 const REPLY_PROMPT = `${REPLY_MARKER}
 You write the next Yelp reply for Lux Garage. Return one JSON object and nothing else, using this JSON shape: {"reply":"..."}.
@@ -85,9 +85,9 @@ export function applyUnderstanding(parsed, {messages = [], verified = emptyVerif
  const users = (messages || []).filter(message => message?.role === 'user').map(message => String(message.content || ''));
  const corpus = users.join('\n');
  const latest = users.at(-1) || '';
+ const intake = /^Question:/i.test(latest.trim()) && /\bAnswer:/i.test(latest);
  let phoneCorrected = false;
  let emailCorrected = false;
- let serviceAccepted = false;
  let preferenceAccepted = false;
  if (eventFacts.phone && !next.phone && !next.phoneRefused) {next.phone = eventFacts.phone; next.phoneSource = 'yelp';}
  if (eventFacts.email && !next.email && !next.emailRefused) {next.email = eventFacts.email; next.emailSource = 'yelp';}
@@ -136,15 +136,13 @@ export function applyUnderstanding(parsed, {messages = [], verified = emptyVerif
  if (service.ambiguous === true && excerpt(corpus, service.evidence || service.clarify || '')) {
   next.serviceAmbiguous = true;
   next.service = '';
-  serviceAccepted = true;
  } else if (SERVICE_KEYS.includes(service.key) && excerpt(corpus, service.evidence)) {
   next.service = service.key;
   next.specialConfirmed = service.key === 'tintSpecial' && service.specialConfirmed === true;
   next.serviceAmbiguous = false;
-  serviceAccepted = true;
  }
  const preference = parsed?.preference || {};
- if (excerpt(corpus, preference.evidence)) {
+ if (!intake && excerpt(corpus, preference.evidence)) {
   const date = validDate(preference.date);
   const minutes = validMinutes(preference.time);
   if (date || minutes != null || preference.flexible === true) {
@@ -160,11 +158,11 @@ export function applyUnderstanding(parsed, {messages = [], verified = emptyVerif
  }
  let selection = null;
  const picked = parsed?.selection || {};
- if (picked.accept === true && excerpt(latest, picked.evidence)) {
+ if (!intake && picked.accept === true && excerpt(latest, picked.evidence)) {
   const index = picked.index == null || picked.index === '' ? null : Number(picked.index);
   selection = {accept: true, index: Number.isInteger(index) ? index : null, minutes: validMinutes(picked.time)};
  }
- const scheduling = parsed?.scheduling === true || serviceAccepted || preferenceAccepted || !!selection;
+ const scheduling = !intake && (parsed?.scheduling === true || preferenceAccepted || !!selection);
  return {ok: true, scheduling, asksPrice: parsed?.asksPrice === true, verified: next, selection, phoneCorrected, emailCorrected, diagnostics: primaryDiagnostic(diagnostics), diagnosticList: diagnostics, ambiguousContact: diagnostics.some(item => item.kind === 'ambiguous-information')};
 }
 

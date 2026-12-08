@@ -69,9 +69,15 @@ test('a surname initial is not expanded, and a later time replaces the saved pre
 
 test('vehicle wrapping is a vinyl service when the evidence is in the customer’s words', () => {
  const text = "Question: What kind of service are you looking for?\nAnswer: Vehicle wrapping\nQuestion: What model and year is your vehicle?\nAnswer: Toyota RAV4";
- const accepted = applyUnderstanding({scheduling: true, service: {key: 'vinyl', evidence: 'wrapping'}}, {messages: [{role: 'user', content: text}]});
+ const accepted = applyUnderstanding({scheduling: true, service: {key: 'vinyl', evidence: 'wrapping'}, preference: {date: '2026-12-09', time: '10:00', evidence: 'tomorrow at 10'}}, {messages: [{role: 'user', content: text}]});
  assert.equal(accepted.verified.service, 'vinyl');
  assert.equal(accepted.verified.serviceAmbiguous, false);
+ assert.equal(accepted.scheduling, false);
+ assert.equal(accepted.verified.preference, null);
+ const followUp = applyUnderstanding({scheduling: true, preference: {date: '2026-12-09', time: '10:00', evidence: 'tomorrow at 10'}}, {messages: [{role: 'user', content: text}, {role: 'assistant', content: 'A wrap for a similar vehicle starts around $400.'}, {role: 'user', content: 'Can I come in tomorrow at 10?'}], verified: accepted.verified});
+ assert.equal(followUp.scheduling, true);
+ assert.equal(followUp.verified.service, 'vinyl');
+ assert.equal(followUp.verified.preference.date, '2026-12-09');
  const unknown = applyUnderstanding({scheduling: true, service: {key: 'paint', evidence: 'wrapping'}}, {messages: [{role: 'user', content: text}]});
  assert.equal(unknown.verified.service, '');
  const invented = applyUnderstanding({scheduling: true, service: {key: 'vinyl', evidence: 'full color change'}}, {messages: [{role: 'user', content: text}]});
