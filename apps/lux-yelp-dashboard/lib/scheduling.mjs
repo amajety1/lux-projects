@@ -439,7 +439,12 @@ function chosenOffer(selection, offers) {
 }
 
 // Structured next step. Customer wording stays with the reply model.
-export function bookingAction({serviceKey = '', ambiguousService = false, specialConfirmed = false, preference = null, selection = null, offers = [], knownPhone = '', knownEmail = '', phoneRefused = false, emailRefused = false, contactConflict = null, ambiguousContact = false, now = new Date(), context = null} = {}) {
+function sameInstant(left, right) {
+ const a = Date.parse(left || '');
+ const b = Date.parse(right || '');
+ return Number.isFinite(a) && a === b;
+}
+export function bookingAction({serviceKey = '', ambiguousService = false, specialConfirmed = false, preference = null, selection = null, offers = [], knownPhone = '', knownEmail = '', phoneRefused = false, emailRefused = false, contactConflict = null, ambiguousContact = false, reserve = false, now = new Date(), context = null} = {}) {
  const clock = now instanceof Date ? now : new Date(now);
  const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
  const schedule = extra => ({needed: true, booked: false, missing: extra.missing || [], declined: {phone: !!phoneRefused, email: !!emailRefused}, detail: extra.detail, phase: extra.phase, appointment: null, notification: notice, diagnostics: {kind: extra.kind, summary: extra.detail}, configuration: context?.staffChanges || [], mismatches: context?.mismatches || []});
@@ -472,8 +477,10 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
   return step({type: 'commit', nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'booking', detail: 'The selected time passed the shop rules. No appointment is confirmed until GoHighLevel returns an id.', commit: {serviceKey: service.key, purpose, start: slot.start, end: slot.end, description: `luxPurpose=${purpose}`, ...flags}});
  };
  if (selected) {
-  const still = slots.find(slot => slot.start === selected.start);
+  const still = slots.find(slot => sameInstant(slot.start, selected.start));
   if (still) return finishCommit(still);
+  const offered = slotAllowed({service, purpose, start: selected.start, now: clock, events: context.events || [], exceptions: context.exceptions || {}});
+  if (offered.ok) return finishCommit({start: new Date(selected.start).toISOString(), end: offered.end.toISOString()});
   const alternatives = labeled(rankSlots(slots, preference, clock).slice(0, 3));
   if (!alternatives.length) return step({type: 'no-opening', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'failed', detail: 'No opening in the next four weeks. No appointment has been booked.'});
   return step({type: 'offer', exact: false, offers: alternatives, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'offering', detail: `The selected time is no longer open. ${alternatives.map(slot => slot.label).join('; ')}. No appointment has been booked.`});
@@ -482,6 +489,7 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  const exact = hasTime ? slots.find(slot => slot.date === preference.date && slot.minutes === preference.minutes) : null;
  if (exact) {
   const one = labeled([exact]);
+  if (reserve) return finishCommit(exact);
   return step({type: 'offer', exact: true, offers: one, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'offering', phase: 'offering', detail: `${one[0].label} is open for a ${service.name} ${purposeLabel}. No appointment has been booked.`});
  }
  if (!hasTime && preference?.date) {

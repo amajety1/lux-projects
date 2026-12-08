@@ -74,7 +74,11 @@ function continuation(action, extra) {
  if (action.type === 'availability-clarify') return action.schedule?.availability?.clarification || 'Which day should I check?';
  if (action.type === 'contact-conflict') return "That phone and email are on two different customer records, so I didn't combine them. Which record should I use?";
  if (action.type === 'calendar-unavailable') return "I can't read the shop calendar right now, so I have not offered a time.";
+ if (action.type === 'failed' || action.type === 'uncertain' || action.type === 'unavailable' || action.type === 'no-opening' || action.type === 'contact-declined') return action.schedule?.detail || "I couldn't book that time. No appointment has been booked.";
  return '';
+}
+function deniesConfirmation(text) {
+ return /don(?:'|’)t have that appointment confirmed/i.test(String(text || ''));
 }
 async function safeReply(complete, messages, action, extra) {
  const booking = toolResult(action, extra);
@@ -92,16 +96,17 @@ async function safeReply(complete, messages, action, extra) {
   try {
    const rewritten = await readReply(complete, [...request, {role: 'assistant', content: reply || '(empty)'}, {role: 'user', content: `Rewrite the customer reply as one JSON object. ${failure.summary} appointmentId is ${extra.appointmentId || 'absent'}.`}]);
    const problem = guard(rewritten);
-   if (!problem) return {reply: rewritten, failure: null, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
+   if (!problem && !deniesConfirmation(rewritten)) return {reply: rewritten, failure: null, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
    reply = rewritten;
-   failure = {kind: 'reply-guard', summary: problem};
+   failure = {kind: 'reply-guard', summary: problem || 'The reply denied the appointment without using the tool result.'};
   } catch (error) {
    const next = classifyReplyFailure(error);
    if (failure.kind !== 'api-rejection') failure = next;
   }
  }
- if (!failure) return {reply, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
  const grounded = continuation(action, extra);
+ if (!failure && !(grounded && deniesConfirmation(reply))) return {reply, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || ''};
+ if (!failure) failure = {kind: 'reply-guard', summary: 'The reply denied the appointment without using the tool result.'};
  if (grounded) return {reply: grounded, failure, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: failure.summary};
  return {reply: 'I don’t have that appointment confirmed.', failure, handoff: true, nextActor: 'lux', handoffReason: failure.summary};
 }
@@ -122,6 +127,7 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  let understanding;
  try { understanding = applyUnderstanding(parseModelJson(await complete(interpretRequest({messages, verified: prior, now: clock}))), {messages, verified: prior, eventFacts}); }
  catch { understanding = {ok: false, scheduling: false, asksPrice: false, verified: prior, selection: null, availability: null, phoneCorrected: false, emailCorrected: false, diagnostics: {kind: 'interpretation-failed', summary: 'The conversation interpreter did not return usable JSON.'}, ambiguousContact: false}; }
+ if (understanding.ok) confirmOfferedSlot(understanding, prior);
  if (understanding.ok && understanding.availability?.intent === 'browse' && !understanding.selection) return answerAvailability({complete, draft, pricing, reviewComplete, messages, understanding, prior, clock, loadAvailability, wantsPrice});
  const linked = await resolveContact({verified: understanding.verified, displayName: understanding.verified.name, replacePhone: understanding.phoneCorrected, replaceEmail: understanding.emailCorrected, previousPhone: prior.phone || '', previousEmail: prior.email || ''});
  const conflict = linked.conflict ? {summary: `${linked.conflict.reason} Nothing was merged. No appointment has been booked.`, ...linked.conflict} : null;
@@ -136,7 +142,7 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
   recordReplyFailure(action, reply);
   return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule.diagnostics, scheduling: true};
  }
- const fields = {serviceKey: understanding.verified.serviceAmbiguous ? '' : understanding.verified.service, ambiguousService: !!understanding.verified.serviceAmbiguous, specialConfirmed: !!understanding.verified.specialConfirmed, preference: understanding.verified.preference, selection: understanding.selection, offers: understanding.verified.offers || [], knownPhone, knownEmail, phoneRefused: !!understanding.verified.phoneRefused, emailRefused: !!understanding.verified.emailRefused, ambiguousContact: !!understanding.ambiguousContact && (!knownPhone || !knownEmail), now: clock};
+ const fields = {serviceKey: understanding.verified.serviceAmbiguous ? '' : understanding.verified.service, ambiguousService: !!understanding.verified.serviceAmbiguous, specialConfirmed: !!understanding.verified.specialConfirmed, preference: understanding.verified.preference, selection: understanding.selection, offers: understanding.verified.offers || [], reserve: !!understanding.reserve, knownPhone, knownEmail, phoneRefused: !!understanding.verified.phoneRefused, emailRefused: !!understanding.verified.emailRefused, ambiguousContact: !!understanding.ambiguousContact && (!knownPhone || !knownEmail), now: clock};
  let action = bookingAction({...fields, contactConflict: conflict, context: null});
  if (action.type === 'need-calendar') {
   let context;
@@ -161,6 +167,23 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  const reply = await safeReply(complete, messages, action, {knownPhone, knownEmail, phoneRefused: understanding.verified.phoneRefused, emailRefused: understanding.verified.emailRefused, priceDraft, appointmentId: action.appointmentId || '', purpose: action.purposeLabel || ''});
  recordReplyFailure(action, reply);
  return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule?.diagnostics || understanding.diagnostics, scheduling: true};
+}
+function samePreference(left, right) {
+ return (left?.date || '') === (right?.date || '') && (left?.minutes ?? null) === (right?.minutes ?? null);
+}
+function confirmOfferedSlot(understanding, prior) {
+ const offers = understanding.verified.offers || [];
+ const preferenceChanged = !samePreference(prior.preference, understanding.verified.preference);
+ const contactChanged = understanding.phoneCorrected || understanding.emailCorrected || (prior.phone || '') !== (understanding.verified.phone || '') || (prior.email || '') !== (understanding.verified.email || '');
+ const askedToBook = understanding.availability?.intent === 'book' || understanding.selection?.accept === true;
+ const confirming = !preferenceChanged && !contactChanged && (askedToBook || (understanding.scheduling && understanding.availability?.intent !== 'browse' && !understanding.asksPrice && offers.length === 1));
+ if (!confirming) return;
+ understanding.reserve = true;
+ if (understanding.selection || !offers.length) return;
+ understanding.selection = offers.length === 1
+  ? {accept: true, index: 0, minutes: Number.isInteger(offers[0].minutes) ? offers[0].minutes : null}
+  : {accept: true, index: null, minutes: null};
+ understanding.scheduling = true;
 }
 function windowText(windows) {
  return (windows || []).map(item => item.date).filter(Boolean).join(', ') || 'that window';

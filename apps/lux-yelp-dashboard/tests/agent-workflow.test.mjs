@@ -782,3 +782,26 @@ test('availability is read without a contact, and booking still waits for a choi
  assert.equal(empty.snapshots.at(-1).schedule.availability.kind,'empty');
  assert.equal(empty.contacts.length,0);
 });
+test('yes after one offered time books that slot instead of denying the appointment',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const x=setup({now:()=>clock});
+ x.control.interpret=async messages=>{
+  const latest=JSON.parse(messages.at(-1).content).conversation.filter(message=>message.role==='user').at(-1).content;
+  if(/^yes\b/i.test(latest))return JSON.stringify({scheduling:true,availability:{intent:'book'}});
+  return JSON.stringify(mockInterpret(messages));
+ };
+ x.control.replyModel=async messages=>{
+  const booking=JSON.parse(messages.at(-1).content).toolResult;
+  if(booking.appointmentId)return JSON.stringify({reply:`You're booked as appointment ${booking.appointmentId}. That's the drop-off time, not a promise the work will be finished that day.`});
+  return JSON.stringify({reply:"I don't have that appointment confirmed."});
+ };
+ const offer=await x.w.prepare({...event,eventId:'offer-tint',text:'I need window tint on Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ assert.match(JSON.parse(offer.plan_json).reply,/Should I book that/);
+ assert.equal(x.control.posts||0,0);
+ const booked=await x.w.prepare({...event,eventId:'book-tint',text:'yes book it'});
+ const reply=JSON.parse(booked.plan_json).reply;
+ assert.match(reply,/You're booked as appointment appt-/);
+ assert.doesNotMatch(reply,/don't have that appointment confirmed/);
+ assert.equal(x.control.posts,1);
+ assert.equal(x.control.appointments[0].calendarId,SERVICES.tint.calendarId);
+});
