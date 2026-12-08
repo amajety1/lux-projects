@@ -7,7 +7,7 @@ import pricing from './yelp-agent/pricing.json';
 import {OUTCOMES, createRestrictedTransport} from './agent-test/guard.mjs';
 import {createTestSession, deleteTestSession, loadTestSession, runTestTurn, saveTestSession, transportMode} from './agent-test/run.mjs';
 import {cleanExampleMessages, loadBookingExample, sessionHistory} from './booking-example.mjs';
-import {REAL_BOOKING_DISCLOSURE, approveTestBooking, cancelTestBooking, listTestBookings, saveAwaitingBooking} from './agent-test/bookings.mjs';
+import {REAL_BOOKING_DISCLOSURE, approveTestBooking, cancelTestBooking, ensureTestBookingTable, listTestBookings, saveAwaitingBooking, saveChatBooking} from './agent-test/bookings.mjs';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
 import {createActivity, loadActivity, recordGhlCall, saveActivity} from './agent-activity.mjs';
 
@@ -52,7 +52,7 @@ export async function agentPreview(req: Request, user: PreviewUser) {
   return json(detail);
  }
  if (body.op === 'approve' || body.op === 'cancel') {
-  if (body.confirm !== true) return json({error: body.op === 'cancel' ? 'Cancellation was not confirmed. No appointment was changed.' : 'The real appointment was not created. Use Create real test appointment.', customerMessagesSent: 0, noRealAppointment: true}, 409);
+  if (body.confirm !== true) return json({error: body.op === 'cancel' ? 'Cancellation was not confirmed. No appointment was changed.' : 'The appointment was not checked. Nothing new was created.', customerMessagesSent: 0, noRealAppointment: true}, 409);
   const settings = env as unknown as {GHL_TOKEN?: string; CF_VERSION_METADATA?: {id?: string}};
   const ghlToken = settings.GHL_TOKEN?.trim();
   if (!ghlToken) return json({error: 'GoHighLevel is not connected. No appointment was created.', customerMessagesSent: 0, noRealAppointment: true}, 503);
@@ -145,14 +145,21 @@ export async function agentPreview(req: Request, user: PreviewUser) {
  const draft = ({messages}: {messages: unknown}) => draftWithNotes({messages, notes: pricingNotes, complete, fingerprint: fingerprint(pricing), model, manualDraft: undefined});
  let report;
  try {
-  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, pricing, deployment: settings.CF_VERSION_METADATA?.id || '', now: () => new Date().toISOString()});
+  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, pricing, deployment: settings.CF_VERSION_METADATA?.id || '', now: () => new Date().toISOString(), beforeCommit: async (request: {start?: string}) => {
+   if (state!.mode !== 'real') return;
+   const same = Object.values(state!.values || {}).some((value: {status?: string; start?: string; appointmentId?: string}) => value?.status === 'created' && value.start === request?.start && !!value.appointmentId);
+   if (same) return;
+   await ensureTestBookingTable(db);
+   const open = await db.prepare(`SELECT COUNT(*) AS n FROM agent_test_booking WHERE owner=? AND ghl_id!='' AND status!='canceled'`).bind(user.userId).first<{n: number}>();
+   if (Number(open?.n || 0) >= 20) throw Error('Cancel an existing test appointment before creating another. No appointment was created.');
+  }});
  } catch (error) {
   const message = error instanceof Error ? error.message : 'The test turn stopped.';
   return json({error: message, customerMessagesSent: 0, crmWrites: 0, noRealAppointment: true}, 409);
  }
  await saveTestSession(db, state, now);
  if (report.pendingBooking) report.pendingBooking.notification = REAL_BOOKING_DISCLOSURE;
- const bookings = report.pendingBooking ? await saveAwaitingBooking(db, state, report.pendingBooking, now) : await listTestBookings(db, user.userId);
+ const bookings = report.realBooking?.ghlId ? await saveChatBooking(db, state, report.realBooking, now) : report.pendingBooking ? await saveAwaitingBooking(db, state, report.pendingBooking, now) : await listTestBookings(db, user.userId);
  const activity = report.activity;
  delete report.activity;
  if (activity) {

@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import {BUSINESS, createWorkflow} from '../yelp-agent/workflow.mjs';
 import {ghlClient} from '../yelp-agent/ghl-client.mjs';
 import {VERSION} from '../yelp-agent/agent.mjs';
-import {formatWhen} from '../scheduling.mjs';
+import {SERVICES, formatWhen} from '../scheduling.mjs';
+import {verifyCreatedAppointment} from '../ghl-booking.mjs';
 import {OUTCOMES, createRestrictedTransport, isSyntheticId} from './guard.mjs';
 import {ensureAgentTestTable} from './schema.mjs';
 import {deleteActivityScope} from '../agent-activity.mjs';
@@ -187,22 +188,48 @@ function pendingReport(saved) {
  };
 }
 /**
- * @param {{text?: string, token?: string, fetchImpl?: typeof fetch, complete?: (messages: unknown) => Promise<string>, draft?: (input: {messages: unknown}) => Promise<unknown>, pricing?: object, now?: () => string, pause?: () => Promise<void>}} [options]
+ * @param {{text?: string, token?: string, fetchImpl?: typeof fetch, complete?: (messages: unknown) => Promise<string>, draft?: (input: {messages: unknown}) => Promise<unknown>, pricing?: object, now?: () => string, pause?: () => Promise<void>, deployment?: string, beforeCommit?: (request: {start?: string}) => Promise<void>}} [options]
  */
+async function confirmCreated(state, result, api) {
+ if (state.mode !== 'real' || result?.status !== 'created' || !result.appointmentId) return result;
+ const check = await verifyCreatedAppointment(api, result);
+ const ghlId = result.appointmentId;
+ const key = Object.keys(state.values).find(item => item.startsWith('booking:') && state.values[item]?.appointmentId === ghlId) || '';
+ const saved = key ? state.values[key] : result;
+ state.realBooking = {
+  pendingKey: key,
+  leadId: saved.leadId || state.leadId,
+  contactId: saved.contactId || result.contactId || '',
+  calendarId: saved.calendarId || result.calendarId || '',
+  service: SERVICES[saved.serviceKey || result.serviceKey]?.name || saved.serviceKey || result.serviceKey || '',
+  purpose: saved.purpose || result.purpose || '',
+  start: saved.start || result.start || '',
+  end: saved.end || result.end || '',
+  ghlId,
+  verified: !!check.ok,
+  error: check.error || '',
+  link: check.link || '',
+  httpStatus: check.httpStatus || 0,
+  durationMs: check.durationMs || 0,
+ };
+ if (check.ok) return {...result, verified: true, link: check.link || ''};
+ const reason = 'The appointment was not verified in GoHighLevel. ' + (check.error || 'The read-back did not match.');
+ return {...result, status: 'uncertain', appointmentId: '', verified: false, heldId: ghlId, reason, error: reason};
+}
 function loadPricing() {
  return JSON.parse(readFileSync(new URL('../yelp-agent/pricing.json', import.meta.url), 'utf8'));
 }
-export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, pricing, now = () => new Date().toISOString(), pause = async () => {}, deployment = ''} = {}) {
+export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, pricing, now = () => new Date().toISOString(), pause = async () => {}, deployment = '', beforeCommit} = {}) {
  if (!state?.leadId?.startsWith('simlead')) throw Error('The test session is missing its synthetic lead.');
  if (!token) throw Error('GoHighLevel is not connected.');
  const trace = {reads: [], writes: []};
  const cursor = {reads: 0, writes: 0};
- const permit = {appointment: false, cancelId: '', contactId: ''};
+ const permit = {appointment: state.mode === 'real', cancelId: '', contactId: ''};
  const transport = createRestrictedTransport({mode: state.mode, outcome: state.outcome, overlay: state.overlay, trace, fetchImpl, permit, now});
  const api = ghlClient(token, transport);
  const store = bindSessionStore(state);
  let activityRecord = null;
- const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause, activityScope: 'test:' + state.id, activityDeployment: deployment, holdBooking: state.mode === 'real', callSource: () => transportMode(trace, cursor), onActivity: record => { activityRecord = record; }});
+ const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause, activityScope: 'test:' + state.id, activityDeployment: deployment, holdBooking: false, beforeCommit, afterCommit: (result, recorded) => confirmCreated(state, result, recorded), callSource: () => transportMode(trace, cursor), onActivity: record => { activityRecord = record; }});
  const eventId = 'simevent' + String(++state.eventCount) + randomBytes(4).toString('hex');
  const event = {businessId: BUSINESS, leadId: state.leadId, eventId, userType: 'CONSUMER', text: String(text || ''), at: now()};
  let prepared = null;
@@ -246,6 +273,8 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
   simulatedBooking,
   noRealAppointment: !liveAppointment,
   pendingBooking,
+  realBooking: state.realBooking || null,
+  verifiedInGoHighLevel: !!state.realBooking?.verified,
   simulatedOutcome: simulatedBooking || writes.some(write => write.purpose === 'appointment-create' && write.disposition === 'simulated'),
   understood: understoodFrom(saved),
   availability: availabilityReport(saved),
@@ -263,7 +292,7 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
    simulatedWrites: writes.filter(write => write.disposition === 'simulated').map(write => write.route),
    blockedWrites: writes.filter(write => write.disposition === 'blocked').map(write => write.route),
    note: state.mode === 'real'
-    ? 'Calendar reads are live. A test contact write in this mode is sent to GoHighLevel. Chat text does not create an appointment. Approval uses the same booking function as production.'
+    ? 'Calendar reads are live. Confirming a selected time in this chat creates the appointment through the same booking function as production, then reads it back before the reply says it is booked. No Yelp message is sent.'
     : 'Live rows are real GoHighLevel reads. Simulated appointment responses are not proof that GoHighLevel accepted a booking. No real appointment exists.',
   },
  };

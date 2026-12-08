@@ -6,7 +6,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {LOCATION, ghlClient} from '../lib/yelp-agent/ghl-client.mjs';
 import {commitBooking} from '../lib/ghl-booking.mjs';
 import {TEST_CONTACT_TAG, createRestrictedTransport} from '../lib/agent-test/guard.mjs';
-import {TEST_BOOKING_TABLE, approveTestBooking, cancelTestBooking, listTestBookings} from '../lib/agent-test/bookings.mjs';
+import {TEST_BOOKING_TABLE, approveTestBooking, cancelTestBooking, listTestBookings, saveChatBooking} from '../lib/agent-test/bookings.mjs';
 import {bindSessionStore, createTestSession, deleteTestSession, describeTransportEntry, loadTestSession, runTestTurn, saveTestSession} from '../lib/agent-test/run.mjs';
 
 const NOW = '2026-12-07T13:00:00.000Z';
@@ -19,13 +19,12 @@ function complete(messages) {
  if (system.includes('LUX_INTERPRET_V1')) {
   const body = JSON.parse(last);
   const latest = body.conversation.filter(message => message.role === 'user').at(-1).content;
-  if (/create real test appointment/i.test(latest)) return JSON.stringify({scheduling: true, selection: {accept: true, evidence: latest}});
-  if (/^yes\b/i.test(latest.trim())) return JSON.stringify({scheduling: true, selection: {accept: true, evidence: 'Yes'}});
+  if (/^yes\b|\bbook it\b/i.test(latest.trim())) return JSON.stringify({scheduling: true, selection: {accept: true, evidence: latest}});
   return JSON.stringify({scheduling: true, service: {key: 'tint', evidence: 'window tint'}, phone: {value: '202-555-0134', whose: 'customer', evidence: '202-555-0134'}, email: {value: 'pat@example.com', whose: 'customer', evidence: 'pat@example.com'}, preference: {date: '2026-12-08', time: '10:00', flexible: false, evidence: 'tomorrow at 10:00'}});
  }
  if (system.includes('LUX_SCHEDULE_REPLY_V1')) {
   const booking = JSON.parse(last).toolResult || {};
-  if (booking.type === 'awaiting-approval') return JSON.stringify({reply: 'That time still works. Nothing is held until the button on this page is used.'});
+  if (booking.appointmentId) return JSON.stringify({reply: `You're booked. This chat is the confirmation (${booking.appointmentId}).`});
   if (booking.type === 'offer') return JSON.stringify({reply: `${booking.offers?.[0]?.label || 'That time'} is open. Want us to book it?`});
   return JSON.stringify({reply: booking.diagnostic?.summary || 'What day works for the drop-off?'});
  }
@@ -114,14 +113,18 @@ function ghlMock(options = {}) {
 function appointmentPosts(calls) {
  return calls.filter(call => call.method === 'POST' && new URL(call.url).pathname === '/calendars/events/appointments');
 }
-async function ready(remote, mode = 'real') {
- const state = createTestSession({owner: 'sam', mode, outcome: 'success', now: new Date(NOW)});
- await runTestTurn(state, {text: bookingText, token: TOKEN, fetchImpl: remote.fetchImpl, complete, draft, now: () => NOW, pause: async () => {}});
- const offered = await runTestTurn(state, {text: 'Yes', token: TOKEN, fetchImpl: remote.fetchImpl, complete, draft, now: () => NOW, pause: async () => {}});
- return {state, offered};
+function turn(state, remote, text) {
+ return runTestTurn(state, {text, token: TOKEN, fetchImpl: remote.fetchImpl, complete, draft, now: () => NOW, pause: async () => {}});
 }
-function pendingKey(state) {
- return Object.keys(state.values).find(key => state.values[key]?.status === 'awaiting-approval') || '';
+async function offered(remote, mode = 'real') {
+ const state = createTestSession({owner: 'sam', mode, outcome: 'success', now: new Date(NOW)});
+ await turn(state, remote, bookingText);
+ return {state};
+}
+async function ready(remote, mode = 'real') {
+ const {state} = await offered(remote, mode);
+ const booked = await turn(state, remote, 'book it');
+ return {state, booked};
 }
 function apiFor(state, remote, permit) {
  const transport = createRestrictedTransport({mode: 'real', outcome: 'success', overlay: state.overlay, trace: {reads: [], writes: []}, fetchImpl: remote.fetchImpl, permit, now: () => NOW});
@@ -143,63 +146,65 @@ test('a held booking does not post, and approval posts once through the producti
  assert.equal(held.preview.purpose, 'drop_off');
 });
 
-test('real booking test chat cannot authorize the write, and the button can', async () => {
+test('confirming in real booking test chat creates one verified appointment', async () => {
  const remote = ghlMock({returnLink: true});
- const {state, offered} = await ready(remote);
+ const {state} = await offered(remote);
  assert.equal(appointmentPosts(remote.calls).length, 0);
- assert.equal(offered.noRealAppointment, true);
- assert.equal(offered.pendingBooking.purposeLabel, 'drop-off');
- assert.equal(offered.pendingBooking.timezone, 'America/New_York');
- assert.equal(offered.pendingBooking.calendarId.length > 0, true);
- assert.match(offered.reply, /nothing is held/i);
- assert.doesNotMatch(offered.reply, /you're booked|simappt/i);
- const chat = await runTestTurn(state, {text: 'Create real test appointment', token: TOKEN, fetchImpl: remote.fetchImpl, complete, draft, now: () => NOW, pause: async () => {}});
- assert.equal(appointmentPosts(remote.calls).length, 0);
- assert.equal(chat.noRealAppointment, true);
- const key = pendingKey(state);
+ const booked = await turn(state, remote, 'book it');
+ assert.equal(appointmentPosts(remote.calls).length, 1);
+ assert.equal(appointmentPosts(remote.calls)[0].body.toNotify, false);
+ assert.equal(remote.calls.some(call => call.method === 'GET' && new URL(call.url).pathname === '/calendars/events/appointments/appt-real-1'), true);
+ assert.equal(booked.verifiedInGoHighLevel, true);
+ assert.equal(booked.noRealAppointment, false);
+ assert.equal(booked.realBooking.ghlId, 'appt-real-1');
+ assert.equal(booked.realBooking.calendarId.length > 0, true);
+ assert.equal(booked.realBooking.link, 'https://calendar.example.test/appointment/appt-real-1');
+ assert.match(booked.reply, /appt-real-1/);
+ assert.doesNotMatch(booked.reply, /nothing is held/i);
+ assert.equal(booked.delivery.yelp, 'simulated');
+ assert.match(JSON.stringify(booked.activity), /Verified in GoHighLevel/);
+ const again = await turn(state, remote, 'yes');
+ assert.equal(appointmentPosts(remote.calls).length, 1);
+ assert.equal(again.verifiedInGoHighLevel, true);
+ assert.equal(JSON.stringify(booked).includes(TOKEN), false);
  const {db} = memoryDb();
- await saveTestSession(db, state, new Date(NOW));
- const permit = {appointment: true, cancelId: '', contactId: state.values[key].contactId};
- const approved = await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
+ const rows = await saveChatBooking(db, state, booked.realBooking, new Date(NOW));
+ assert.equal(rows[0].status, 'verified');
+ assert.match(rows[0].detail, /Verified in GoHighLevel/);
+ assert.match(rows[0].notification, /toNotify: false/);
+ const checked = await approveTestBooking({db, state, pendingKey: booked.realBooking.pendingKey, api: apiFor(state, remote, {appointment: true, cancelId: '', contactId: booked.realBooking.contactId}), now: new Date(NOW)});
  assert.equal(appointmentPosts(remote.calls).length, 1);
- assert.equal(approved.booking.status, 'verified');
- assert.equal(approved.booking.ghlId, 'appt-real-1');
- assert.equal(approved.booking.link, 'https://calendar.example.test/appointment/appt-real-1');
- assert.match(approved.booking.detail, /Verified in GoHighLevel/);
- const again = await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
- assert.equal(appointmentPosts(remote.calls).length, 1);
- assert.equal(again.booking.status, 'verified');
- assert.equal(JSON.stringify(approved).includes(TOKEN), false);
+ assert.equal(checked.booking.status, 'verified');
 });
 
-test('a second click waits instead of posting another appointment', async () => {
+test('a second confirmation waits instead of posting another appointment', async () => {
  let release;
  const gate = new Promise(resolve => { release = resolve; });
  const remote = ghlMock({delayPost: () => gate});
- const {state} = await ready(remote);
- const key = pendingKey(state);
- const {db} = memoryDb();
- const permit = {appointment: true, cancelId: '', contactId: state.values[key].contactId};
- const first = approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
- const second = approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
- for (let i = 0; i < 30 && remote.posts() < 1; i++) await new Promise(resolve => setImmediate(resolve));
+ const {state} = await offered(remote);
+ const first = turn(state, remote, 'Yes');
+ const second = turn(state, remote, 'Yes');
+ for (let i = 0; i < 40 && remote.posts() < 1; i++) await new Promise(resolve => setImmediate(resolve));
  assert.equal(remote.posts(), 1);
  release();
  const done = await Promise.all([first, second]);
  assert.equal(remote.posts(), 1);
- assert.equal(done.some(item => item.booking.status === 'verified'), true);
+ assert.equal(done.some(item => item.verifiedInGoHighLevel), true);
+ assert.equal(done.filter(item => item.verifiedInGoHighLevel).length, 1);
 });
 
 test('a timeout is reconciled before another appointment is created', async () => {
  const remote = ghlMock({timeoutPosts: 2});
- const {state} = await ready(remote);
- const key = pendingKey(state);
- const {db} = memoryDb();
- const permit = {appointment: true, cancelId: '', contactId: state.values[key].contactId};
- const first = await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
- assert.equal(first.booking.status, 'uncertain');
+ const {state} = await offered(remote);
+ const first = await turn(state, remote, 'Yes');
  assert.equal(remote.posts(), 2);
+ assert.equal(first.verifiedInGoHighLevel, false);
+ assert.doesNotMatch(first.reply, /you're booked|appt-timeout/i);
  remote.showAppointment();
+ const key = Object.keys(state.values).find(item => state.values[item]?.status === 'uncertain');
+ const {db} = memoryDb();
+ remote.showAppointment();
+ const permit = {appointment: true, cancelId: '', contactId: state.values[key].contactId};
  const second = await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
  assert.equal(remote.posts(), 2);
  assert.equal(second.booking.status, 'verified');
@@ -208,28 +213,32 @@ test('a timeout is reconciled before another appointment is created', async () =
 
 test('a read-back mismatch keeps the appointment id and does not post again', async () => {
  const remote = ghlMock({mismatch: true});
- const {state} = await ready(remote);
- const key = pendingKey(state);
- const {db} = memoryDb();
- const permit = {appointment: true, cancelId: '', contactId: state.values[key].contactId};
- const first = await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
- assert.equal(first.booking.status, 'verification-pending');
- assert.match(first.booking.detail, /Created; verification pending/);
- assert.equal(first.booking.ghlId, 'appt-real-1');
- assert.equal(first.booking.link, '');
- const second = await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
+ const {state, booked} = await ready(remote);
  assert.equal(remote.posts(), 1);
- assert.equal(second.booking.status, 'verification-pending');
+ assert.equal(booked.verifiedInGoHighLevel, false);
+ assert.equal(booked.realBooking.ghlId, 'appt-real-1');
+ assert.equal(booked.realBooking.link, '');
+ assert.doesNotMatch(booked.reply, /you're booked/i);
+ const {db} = memoryDb();
+ const rows = await saveChatBooking(db, state, booked.realBooking, new Date(NOW));
+ assert.equal(rows[0].status, 'verification-pending');
+ assert.match(rows[0].detail, /Created; verification pending/);
+ const second = await turn(state, remote, 'Yes');
+ assert.equal(remote.posts(), 1);
+ assert.equal(second.verifiedInGoHighLevel, false);
+ const checked = await approveTestBooking({db, state, pendingKey: booked.realBooking.pendingKey, api: apiFor(state, remote, {appointment: true, cancelId: '', contactId: booked.realBooking.contactId}), now: new Date(NOW)});
+ assert.equal(remote.posts(), 1);
+ assert.equal(checked.booking.status, 'verification-pending');
 });
 
 test('cancel is limited to recorded test appointments and a failed cancel stays listed', async () => {
  const remote = ghlMock({returnLink: true, cancelFails: 1});
- const {state} = await ready(remote);
- const key = pendingKey(state);
+ const {state, booked} = await ready(remote);
+ const key = booked.realBooking.pendingKey;
  const {db} = memoryDb();
- const permit = {appointment: true, cancelId: '', contactId: state.values[key].contactId};
- const created = await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
- assert.equal(created.booking.status, 'verified');
+ const permit = {appointment: true, cancelId: '', contactId: booked.realBooking.contactId};
+ const created = await saveChatBooking(db, state, booked.realBooking, new Date(NOW));
+ assert.equal(created[0].status, 'verified');
  await assert.rejects(cancelTestBooking({db, owner: 'sam', bookingId: 'booking:' + 'a'.repeat(64), api: apiFor(state, remote, permit), permit, now: new Date(NOW)}), /not created by this test/);
  await assert.rejects(cancelTestBooking({db, owner: 'someone-else', bookingId: key, api: apiFor(state, remote, permit), permit, now: new Date(NOW)}), /not created by this test/);
  assert.equal(remote.calls.filter(call => call.method === 'PUT').length, 0);
@@ -245,17 +254,26 @@ test('cancel is limited to recorded test appointments and a failed cancel stays 
 
 test('the appointment list survives an expired test session', async () => {
  const remote = ghlMock();
- const {state} = await ready(remote);
- const key = pendingKey(state);
+ const {state, booked} = await ready(remote);
  const {db} = memoryDb();
- const permit = {appointment: true, cancelId: '', contactId: state.values[key].contactId};
  await saveTestSession(db, state, new Date(NOW));
- await approveTestBooking({db, state, pendingKey: key, api: apiFor(state, remote, permit), now: new Date(NOW)});
+ await saveChatBooking(db, state, booked.realBooking, new Date(NOW));
  await deleteTestSession(db, state.id, 'sam');
  assert.equal(await loadTestSession(db, state.id, 'sam', new Date(NOW)), null);
  const listed = await listTestBookings(db, 'sam');
  assert.equal(listed[0].ghlId, 'appt-real-1');
  assert.equal(listed[0].status, 'verified');
+});
+
+test('simulation mode keeps the appointment simulated and does not send Yelp', async () => {
+ const remote = ghlMock();
+ const {booked} = await ready(remote, 'simulated');
+ assert.equal(appointmentPosts(remote.calls).length, 0);
+ assert.match(booked.reply, /simappt/);
+ assert.equal(booked.noRealAppointment, true);
+ assert.equal(booked.verifiedInGoHighLevel, false);
+ assert.equal(booked.delivery.yelp, 'simulated');
+ assert.match(JSON.stringify(booked.activity), /No GoHighLevel appointment was created/);
 });
 
 test('a customer phone is not reused for a real booking test', async () => {
@@ -273,7 +291,10 @@ test('the dashboard distinguishes simulation from a real booking and does not la
  const migration = fs.readFileSync(new URL('../drizzle/0008_agent_test_booking.sql', import.meta.url), 'utf8');
  assert.match(page, /Real GHL reads\. No real bookings or messages\. Writes are simulated\./);
  assert.match(page, /Real booking test/);
- assert.match(page, /Create real test appointment/);
+ assert.match(page, /creates an actual appointment when a time is confirmed in this chat/);
+ assert.match(page, /Confirming a time in this chat creates an actual appointment/);
+ assert.doesNotMatch(page, /Create real test appointment/);
+ assert.doesNotMatch(page, /Nothing is held until/);
  assert.match(page, /Cancel test appointment/);
  assert.match(page, /toNotify: false/);
  assert.match(page, /Note: /);

@@ -1,4 +1,4 @@
-import {commitBooking, normalizeEvent} from '../ghl-booking.mjs';
+import {commitBooking, normalizeEvent, verifyCreatedAppointment} from '../ghl-booking.mjs';
 import {formatWhen, serviceByCalendar} from '../scheduling.mjs';
 import {TEST_CONTACT_TAG} from './guard.mjs';
 import {bindSessionStore, saveTestSession} from './run.mjs';
@@ -35,11 +35,6 @@ function httpError(message, status) {
  error.status = status;
  return error;
 }
-function sameInstant(left, right) {
- const a = Date.parse(left || '');
- const b = Date.parse(right || '');
- return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 60000;
-}
 function linkFrom(data) {
  const found = [data?.url, data?.appointment?.url, data?.event?.url, data?.appointmentUrl].find(value => typeof value === 'string' && /^https:\/\//.test(value));
  return found || '';
@@ -70,7 +65,7 @@ export function publicBooking(row) {
   httpStatus: row.last_http || 0,
   durationMs: row.last_ms || 0,
   updatedAt: row.updated_at || '',
-  notification: row.status === 'awaiting-approval' ? REAL_BOOKING_DISCLOSURE : '',
+  notification: row.ghl_id && row.status !== 'canceled' && row.status !== 'not-attempted' ? REAL_BOOKING_DISCLOSURE : '',
  };
 }
 export async function ensureTestBookingTable(db) {
@@ -135,7 +130,7 @@ export async function saveAwaitingBooking(db, state, preview, now = new Date()) 
   start: preview.start,
   end: preview.end,
   status: 'awaiting-approval',
-  detail: 'Waiting for Create real test appointment. Chat text did not authorize a write.',
+  detail: 'Waiting. Chat confirmation has not created this appointment.',
   link: '',
   httpStatus: 0,
   durationMs: 0,
@@ -145,21 +140,35 @@ export async function saveAwaitingBooking(db, state, preview, now = new Date()) 
  return listTestBookings(db, state.owner);
 }
 export async function verifyAppointment(api, expected) {
- const started = Date.now();
- let data;
- try { data = await api('/calendars/events/appointments/' + encodeURIComponent(expected.appointmentId)); }
- catch (error) {
-  return {ok: false, error: clean(error?.ghlMessage || error?.message || 'The appointment read failed.'), link: '', httpStatus: error?.status || 0, durationMs: Date.now() - started};
- }
- const event = normalizeEvent(data.appointment || data.event || data, expected.calendarId);
- const problems = [];
- if (event.id !== expected.appointmentId) problems.push('id');
- if (event.contactId !== expected.contactId) problems.push('contact');
- if (event.calendarId !== expected.calendarId) problems.push('calendar');
- if (!sameInstant(event.start, expected.start)) problems.push('start');
- if (!sameInstant(event.end, expected.end)) problems.push('end');
- if (String(event.status || '').toLowerCase() !== 'confirmed') problems.push('status');
- return {ok: problems.length === 0, error: problems.length ? `Read back from GoHighLevel but the ${problems.join(', ')} did not match.` : '', link: linkFrom(data), httpStatus: 200, durationMs: Date.now() - started, status: event.status || ''};
+ return verifyCreatedAppointment(api, expected);
+}
+export async function saveChatBooking(db, state, booking, now = new Date()) {
+ if (!booking?.ghlId || !booking.pendingKey || !KEY.test(booking.pendingKey) || !state?.owner) return listTestBookings(db, state?.owner || '');
+ await ensureTestBookingTable(db);
+ const stamp = now.toISOString();
+ const status = booking.verified ? 'verified' : 'verification-pending';
+ const detail = booking.verified ? 'Verified in GoHighLevel.' : `Created; verification pending. ${clean(booking.error || 'The appointment was not read back.')}`;
+ await writeRow(db, {
+  id: booking.pendingKey,
+  owner: state.owner,
+  sessionId: state.id,
+  pendingKey: booking.pendingKey,
+  leadId: booking.leadId || state.leadId || '',
+  ghlId: booking.ghlId,
+  contactId: booking.contactId || '',
+  calendarId: booking.calendarId || '',
+  service: booking.service || '',
+  purpose: booking.purpose || '',
+  start: booking.start || '',
+  end: booking.end || '',
+  status,
+  detail,
+  link: booking.link || '',
+  httpStatus: booking.httpStatus || 0,
+  durationMs: booking.durationMs || 0,
+  updatedAt: stamp,
+ });
+ return listTestBookings(db, state.owner);
 }
 function durableStore(state, persist) {
  const inner = bindSessionStore(state);

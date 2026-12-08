@@ -360,10 +360,13 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
     return jsonResponse({message: 'Appointment payload is invalid: ' + problems.join(', ') + '.'}, 400);
    }
    if (!permit.appointment) {
-    recordWrite(op, payload, 'rejected', 'Chat text cannot create a real appointment. The dashboard button is required.', '', 409);
-    throw failClosed('Chat text cannot create a real appointment. The dashboard button is required.');
+    recordWrite(op, payload, 'rejected', 'This test is not allowed to create an appointment.', '', 409);
+    throw failClosed('This test is not allowed to create an appointment.');
    }
-   if (permit.contactId && payload.contactId !== permit.contactId) throw failClosed('The appointment contact does not match the designated test contact.');
+   if (!permit.contactId || payload.contactId !== permit.contactId) {
+    recordWrite(op, payload, 'rejected', 'The appointment contact does not match the designated test contact.', '', 409);
+    throw failClosed('The appointment contact does not match the designated test contact.');
+   }
    return forwardWrite(op, url, options, payload);
   }
   if (mode === 'real' && op.purpose === 'contact-create') {

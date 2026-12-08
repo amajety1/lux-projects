@@ -45,6 +45,29 @@ export function normalizeEvent(raw, calendarId) {
  const end = raw?.endTime || raw?.end || (start && known ? new Date(Date.parse(start) + known.duration * 60000).toISOString() : '');
  return {id: raw?.id || '', calendarId: calendar, contactId: raw?.contactId || '', start, end, status: raw?.appointmentStatus || raw?.status || 'confirmed', description, purpose, title: raw?.title || ''};
 }
+function closeInstant(left, right) {
+ const a = Date.parse(left || '');
+ const b = Date.parse(right || '');
+ return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 60000;
+}
+export async function verifyCreatedAppointment(api, expected) {
+ const started = Date.now();
+ let data;
+ try { data = await api('/calendars/events/appointments/' + encodeURIComponent(expected.appointmentId)); }
+ catch (error) {
+  return {ok: false, error: String(error?.ghlMessage || error?.message || 'The appointment read failed.').replace(/\s+/g, ' ').slice(0, 300), link: '', httpStatus: error?.status || 0, durationMs: Date.now() - started};
+ }
+ const event = normalizeEvent(data.appointment || data.event || data, expected.calendarId);
+ const problems = [];
+ if (event.id !== expected.appointmentId) problems.push('id');
+ if (event.contactId !== expected.contactId) problems.push('contact');
+ if (event.calendarId !== expected.calendarId) problems.push('calendar');
+ if (!closeInstant(event.start, expected.start)) problems.push('start');
+ if (!closeInstant(event.end, expected.end)) problems.push('end');
+ if (String(event.status || '').toLowerCase() !== 'confirmed') problems.push('status');
+ const link = [data?.url, data?.appointment?.url, data?.event?.url, data?.appointmentUrl].find(value => typeof value === 'string' && /^https:\/\//.test(value)) || '';
+ return {ok: problems.length === 0, error: problems.length ? `Read back from GoHighLevel but the ${problems.join(', ')} did not match.` : '', link, httpStatus: 200, durationMs: Date.now() - started, status: event.status || ''};
+}
 
 export async function loadLiveSchedule(api, now = new Date()) {
  const permissions = [];
@@ -275,7 +298,7 @@ export async function commitBooking({api, store, request, now = new Date()}) {
    try {
     const created = await api('/calendars/events/appointments', 'POST', body);
     const id = appointmentId(created);
-    if (!id) return finish(store, idem, {status: 'uncertain', reason: 'GoHighLevel did not return an appointment id.', serviceKey: service.key, purpose: request.purpose, start: request.start, end: request.end});
+    if (!id) return finish(store, idem, {status: 'uncertain', reason: 'GoHighLevel did not return an appointment id.', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId});
     return await remember(store, idem, request, service, {id, start: request.start, end: reservedEnd});
    } catch (error) {
     if (!timeout(error)) {
@@ -288,7 +311,7 @@ export async function commitBooking({api, store, request, now = new Date()}) {
      const settled = await adopt(store, idem, request, service, found);
      if (settled) return settled;
     } catch { /* retry only after a definite miss */ }
-    if (attempt === 2) return finish(store, idem, {status: 'uncertain', reason: 'The appointment request timed out and no matching appointment was found.', serviceKey: service.key, purpose: request.purpose, start: request.start, end: request.end});
+    if (attempt === 2) return finish(store, idem, {status: 'uncertain', reason: 'The appointment request timed out and no matching appointment was found.', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId});
    }
   }
  } finally {
