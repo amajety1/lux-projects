@@ -58,6 +58,10 @@ test('Send form posts the prefilled Yelp request, and start over clears that ses
  assert.deepEqual(p.requests[0].body,{op:'turn',sessionId:'',mode:'simulated',outcome:'success',text:ready,label:''});
  assert.equal(p.get('intake').hidden,true);
  assert.equal(p.get('chat').hidden,false);
+ assert.equal(p.get('thread').children.length,2);
+ assert.equal(p.get('thread').children[1].children[1].textContent,'Test reply only');
+ assert.equal(p.get('thread').children[1].children.length,2);
+ assert.equal(p.get('status').textContent,'');
  p.get('restart').onclick();
  await p.settle(2);
  assert.deepEqual(p.requests[1].body,{op:'reset',sessionId:'ats'+'a'.repeat(24)});

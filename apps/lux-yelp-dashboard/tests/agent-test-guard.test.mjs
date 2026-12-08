@@ -243,6 +243,7 @@ test('the test page and inbox copy a conversation without sending it', () => {
  assert.match(page, /value="pat@example.com"/);
  assert.doesNotMatch(page, /Your message as the customer|Your feedback on this conversation|Additional information/);
  assert.match(page, /No real appointment exists/);
+ assert.doesNotMatch(page, /Understood service|Calendar queried|Details/);
  assert.match(inbox, /Test through this message/);
  assert.match(inbox, /Later messages are left out/);
  assert.match(migration, new RegExp(AGENT_TEST_TABLE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
