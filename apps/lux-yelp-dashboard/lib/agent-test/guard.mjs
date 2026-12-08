@@ -193,8 +193,8 @@ export function createRestrictedTransport({mode, outcome, overlay, trace, fetchI
  const seen = new Map();
  const stamp = () => now();
  async function live(url, options) {
-  const response = await fetchImpl(url, {...options, redirect: 'error'});
-  if (response.status >= 300 && response.status < 400) throw failClosed('Redirects are blocked in the agent test.');
+  const response = await fetchImpl(url, {...options, redirect: 'manual'});
+  if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) throw failClosed('Redirects are blocked in the agent test.');
   return response;
  }
  async function readLive(op, url, options) {

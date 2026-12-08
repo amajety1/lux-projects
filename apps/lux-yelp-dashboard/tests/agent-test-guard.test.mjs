@@ -48,7 +48,7 @@ function ghlDouble(options = {}) {
  const fetchImpl = async (url, init = {}) => {
   const method = init.method || 'GET';
   calls.push({url, method, redirect: init.redirect, authorization: init.headers?.Authorization || '', body: init.body ? JSON.parse(init.body) : null});
-  if (String(init.authorization || init.headers?.Authorization || '').includes(TOKEN) && init.redirect !== 'error') throw new Error('live read was not forced onto the restricted transport');
+  if (String(init.authorization || init.headers?.Authorization || '').includes(TOKEN) && init.redirect !== 'manual') throw new Error('live read was not forced onto the restricted transport');
   const path = new URL(url).pathname;
   if (options.failEvents && path === '/calendars/events') return http(500, {message: 'calendar unavailable'});
   if (path === '/contacts/search') {
@@ -128,7 +128,7 @@ test('blocked mode reads calendars and does not send contact or appointment writ
  assert.equal(second.delivery.followUpScheduled, false);
  assert.equal(second.delivery.yelp, 'simulated');
  assert.equal(JSON.stringify(second).includes(TOKEN), false);
- assert.equal(remote.calls.every(call => call.redirect === 'error'), true);
+ assert.equal(remote.calls.every(call => call.redirect === 'manual'), true);
 });
 
 test('simulated success, rejection, timeout, and duplicate submission stay off the network', async () => {
@@ -253,7 +253,7 @@ test('the test page and inbox copy a conversation without sending it', () => {
 
 test('a live token can read and still cannot send a write', {skip: !process.env.GHL_TOKEN}, async () => {
  const calls = [];
- const fetchImpl = async (url, init = {}) => { calls.push({url, method: init.method || 'GET'}); return fetch(url, {...init, redirect: 'error'}); };
+ const fetchImpl = async (url, init = {}) => { calls.push({url, method: init.method || 'GET'}); return fetch(url, init); };
  const state = createTestSession({owner: 'live', mode: 'blocked', now: new Date()});
  const report = await runTestTurn(state, {text: 'How much is window tint?', token: process.env.GHL_TOKEN, fetchImpl, complete, draft, pause: async () => {}});
  assert.equal(networkWrites(calls).length, 0);
