@@ -44,7 +44,7 @@ async function dispatch(req:Request){try{
  const url=new URL(req.url),origin=req.headers.get('origin');if(req.method==='POST'&&origin&&origin!==url.origin)return json({error:'Cross-origin request denied'},403);
  const action=url.pathname.split('/').at(-1);
  if(action==='yelp-reply')return yelpReplies(req,user,[]);
- if(action==='agent-draft')return agentDraft(req,user,async()=>[]);
+ if(action==='agent-draft')return agentDraft(req,user);
  if(action==='agent-preview')return agentPreview(req,user);
  if(req.method==='POST'&&action==='logout'){const hash=await sessionTokenHash(req);await logout(req);await closeInboxSession(env,hash);return Response.json({ok:true},{headers:{'Set-Cookie':sessionCookie('',0,req),'Cache-Control':'no-store'}});}
  if(req.method==='GET'&&action==='connection'){const {connectionView}=await import('../../../lib/inbox-feed.mjs');const view=await connectionView(env);const jobs=(await pendingReplies(db())).map(job=>publicJob(job));return json({...view,jobs});}

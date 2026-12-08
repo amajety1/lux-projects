@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareDraft,threadRevision} from '../lib/agent-draft-policy.mjs';
+import {draftToken,prepareDraft,threadRevision} from '../lib/agent-draft-policy.mjs';
 import {draftReply,fingerprint} from '../lib/yelp-agent/agent.mjs';
 import {readFileSync} from 'node:fs';
 const pricing=JSON.parse(readFileSync(new URL('../lib/yelp-agent/pricing.json',import.meta.url),'utf8'));
@@ -30,6 +30,12 @@ test('closed, stale, incomplete and oversized threads are rejected rather than s
  assert.throws(()=>prepareDraft({...c,messages:[{role:'user',content:'x'.repeat(100001)}]},input(c)),/Nothing was omitted/);
  assert.throws(()=>prepareDraft(c,{...input(c),instructions:'x'.repeat(2001)}),/2,000/);
 });
-test('revision changes if a message changes, even if the timestamp does not',()=>{
- const c=makeThread([{role:'user',content:'first'}]);assert.notEqual(threadRevision(c),threadRevision({...c,messages:[{role:'user',content:'second'}]}));assert.notEqual(threadRevision(c),threadRevision({...c,status:'Opted out'}));
+test('revision changes if a message changes, even if the timestamp does not, and ignores status metadata',()=>{
+ const c=makeThread([{role:'user',content:'first',at:'2026-12-08T15:00:00.000Z'}]);
+ assert.notEqual(threadRevision(c),threadRevision({...c,messages:[{role:'user',content:'second',at:'2026-12-08T15:00:00.000Z'}]}));
+ assert.equal(threadRevision(c),threadRevision({...c,status:'Opted out',updated:'2099-01-01T00:00:00.000Z'}));
+ assert.equal(draftToken(c),'2026-12-08T15:00:00.000Z');
+ const newerSnapshot={...c,updated:'2026-12-08T20:00:00.000Z',status:'Human follow-up'};
+ assert.equal(prepareDraft(newerSnapshot,{...input(c),expectedUpdated:'2026-12-08T15:00:00.000Z'}).token,'2026-12-08T15:00:00.000Z');
+ assert.throws(()=>prepareDraft(newerSnapshot,{...input(c),expectedUpdated:newerSnapshot.updated}),/changed/);
 });

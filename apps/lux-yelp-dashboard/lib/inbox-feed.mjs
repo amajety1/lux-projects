@@ -1,6 +1,6 @@
 import {SCHEMA} from './inbox-schema.mjs';
 import {reconcileChats} from './chat-records.mjs';
-import {messageTime} from './chat-messages.mjs';
+import {messageActivity, messageTime} from './chat-messages.mjs';
 import {automationStatus} from './automation-status.mjs';
 import {conversationStatus} from './conversation-status.mjs';
 import {isExplicitPause, releaseAccidentalHold} from './yelp-agent/attention-gate.mjs';
@@ -59,7 +59,7 @@ async function digest(text) {
 }
 
 function activityAt(messages) {
- return (messages || []).map(messageTime).filter(Boolean).sort().at(-1) || '';
+ return messageActivity(messages);
 }
 
 function closedConversation(conversation) {
