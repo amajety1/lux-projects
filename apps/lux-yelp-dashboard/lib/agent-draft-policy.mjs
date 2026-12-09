@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto';
-import {messageActivity, messageTime} from './chat-messages.mjs';
+import {conversationToken, messageTime} from './chat-messages.mjs';
 
 const CLOSED = /^Automatic message:\s*[\s\S]*is no longer pursuing this job\.?\s*$/;
 export function draftToken(c) {
- return messageActivity(c) || c?.updated || '';
+ return conversationToken(c);
 }
 export function draftClosed(c) {
  return c?.status === 'Opted out' || (c?.messages || []).some(m => m.role === 'user' && CLOSED.test(m.content || ''));

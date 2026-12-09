@@ -1,7 +1,8 @@
 import {readChat,messageWrites} from './chat-store';
 import {pendingReplies} from './inbox-feed.mjs';
 import {env} from 'cloudflare:workers';
-import {BUSINESS,DUMMY,hash,validateReply,publicJob,validReceipt} from './yelp-reply-policy.mjs';
+import {BUSINESS,DUMMY,hash,validateReply,publicJob,validReceipt,replyToken,queuedReplyCurrent} from './yelp-reply-policy.mjs';
+import {threadRevision} from './agent-draft-policy.mjs';
 import {newAttention} from './attention-policy.mjs';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
 import {followUpRelay, scheduleManualDelivery} from './follow-up-runtime';
@@ -39,7 +40,7 @@ export async function yelpReplies(req:Request,user:{userId:string},conversations
   const id='manual-reply:'+input.requestId,old=await get(id);if(old){if(old.conversationId!==c.id||old.text!==text)return json({error:'Send request conflicts with an earlier reply.'},409);return json({job:publicJob(old)})}
   const now=new Date().toISOString(),claimToken=crypto.randomUUID()+crypto.randomUUID();
   const decided=obligationFor({nextActor:input.nextActor==='lux'?'lux':input.nextActor==='customer'?'customer':'',text});
-  const job:any={id,conversationId:c.id,leadId:c.leadId,contactId:c.contactId||'',text,replyHash:hash(text),status:'queued',created:now,updated:now,author:user.userId,expectedUpdated:current.updated,claimHash:hash(claimToken),obligation:decided.obligation,obligationReason:decided.reason};
+  const job:any={id,conversationId:c.id,leadId:c.leadId,contactId:c.contactId||'',text,replyHash:hash(text),status:'queued',created:now,updated:now,author:user.userId,expectedUpdated:replyToken(current),messageRevision:threadRevision(current),claimHash:hash(claimToken),obligation:decided.obligation,obligationReason:decided.reason};
   if(!await acquireForHuman(c.leadId,id,now))return json({error:'Another reply is pending for this conversation. Check its delivery before sending again.'},409);
   // The queue note records who replied. It does not pause the next customer message.
   const q={...newAttention(c,{reason:'A person is replying from the inbox.'},user.userId,now),history:[{at:now,action:'manual-reply',account:user.userId}]};
@@ -62,7 +63,7 @@ export async function yelpRelay(req:Request){
   if(input.op==='claim'){
    if(hash(token)!==j.claimHash)return json({error:'Unauthorized'},401);
    if(j.status!=='queued'||Date.now()-Date.parse(j.created)>300000)return json({error:'Reply already claimed, expired, or needs inspection.'},409);
-   const c=await thread(j.leadId);if(!c||c.updated!==j.expectedUpdated){j.status='cancelled';j.error='The conversation changed before sending.';j.updated=new Date().toISOString();await set(j.id,j);await release(j);return json({error:j.error},409)}
+   const c=await thread(j.leadId);if(!queuedReplyCurrent(c,j,c?threadRevision(c):'')){j.status='cancelled';j.error='The conversation changed before sending.';j.updated=new Date().toISOString();await set(j.id,j);await release(j);return json({error:j.error},409)}
    validateReply(c,{text:j.text,requestId:j.id.slice('manual-reply:'.length),expectedUpdated:j.expectedUpdated},config().YELP_REPLY_MODE||'test');
    const receiptToken=crypto.randomUUID()+crypto.randomUUID();j.status='sending';j.receiptHash=hash(receiptToken);j.updated=new Date().toISOString();
    const result=await env.DB!.prepare("UPDATE cache SET value=? WHERE key=? AND json_extract(value,'$.status')='queued'").bind(JSON.stringify(j),j.id).run();if(!result.meta.changes)return json({error:'Already claimed'},409);

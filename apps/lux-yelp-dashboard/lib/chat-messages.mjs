@@ -6,6 +6,9 @@ export function messageActivity(messages){
  const list=Array.isArray(messages)?messages:(messages?.messages||[]);
  return list.map(messageTime).filter(Boolean).sort().at(-1)||'';
 }
+export function conversationToken(c){
+ return messageActivity(c)||c?.updated||'';
+}
 export function attachmentsOf(m){
  const raw=[m.attachments,m.photos,m.media].flatMap(v=>Array.isArray(v)?v:v?[v]:[]),out=[];
  for(const a of raw){const url=typeof a==='string'?a:a?.url||a?.image_url||a?.photo_url;try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||!/(^|\.)yelpcdn\.com$/.test(u.hostname))continue; if(!out.some(x=>x.url===u.href))out.push({url:u.href,type:'image',name:typeof a?.name==='string'?a.name.slice(0,200):'Customer photo'});}catch{}}
