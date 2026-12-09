@@ -129,6 +129,17 @@ test('a scheduling request shows the missing contact details and does not say it
  assert.match(p.get('#list').innerHTML,/Needs to schedule/);
  assert.doesNotMatch(p.get('#detail').innerHTML,/appointment is confirmed|confirmation was sent|you're all set/i);
 });
+test('a long open-times list does not fill the conversation header',async()=>{
+ const times=Array.from({length:16},(_,i)=>`Saturday, December 12 at ${9+Math.floor(i/2)}:${i%2?'30':'00'} ${i<6?'AM':'PM'}`).join('; ');
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Jeff D.',name:'Jeff D.',source:'live',updated:'2026-12-12T15:00:00Z',status:'Needs to schedule',schedule:{needed:true,booked:false,phase:'offering',detail:`Open consultation times that day: ${times}. No appointment has been booked.`,at:'2026-12-12T15:00:00Z'},messages:[{role:'user',content:'Saturday works.',eventId:'A',at:'2026-12-12T15:00:00Z'},{role:'assistant',content:'Saturday is open. Want us to book one of those?',eventId:'reply:A',at:'2026-12-12T15:01:00Z'}]}]);
+ const html=p.get('#detail').innerHTML;
+ const head=html.slice(html.indexOf('detail-head'), html.indexOf('id="thread"'));
+ assert.match(head,/Needs to schedule/);
+ assert.match(head,/Open consultation times that day/);
+ assert.doesNotMatch(head,/4:00 PM/);
+ assert.match(html,/id="thread"/);
+ assert.match(html,/Saturday is open/);
+});
 test('a booked appointment stays visible after the Yelp reply and does not claim an email or text',async()=>{
  const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Jeff D.',name:'Jeff D.',source:'live',phone:'+17035550100',email:'jeff@example.com',updated:'2026-12-12T15:00:00Z',status:'Appointment booked',schedule:{needed:false,booked:true,phase:'booked',detail:"You're booked for a window tint drop-off. Appointment appt-1.",appointment:{id:'appt-1',service:'window tint',purpose:'drop_off',start:'2026-12-12T15:00:00.000Z'},notification:{sender:'yelp',ghlAutomations:false,status:'not-requested'},at:'2026-12-12T15:00:00Z'},messages:[{role:'assistant',content:"You're booked for a window tint drop-off on Saturday, December 12 at 10:00 AM. That's the drop-off time, not a promise the work will be finished that day.",eventId:'reply:A',at:'2026-12-12T15:01:00Z'}]}]);
  assert.match(p.get('#detail').innerHTML,/Appointment booked/);
