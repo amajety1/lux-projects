@@ -1,4 +1,5 @@
 import { attachCitations, pricingPrompt } from './context.mjs';
+import { asksToResendPhoto, yelpImageUrl } from '../lib/chat-messages.mjs';
 
 function parseJson(raw) {
  const text = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -35,13 +36,29 @@ export function withoutBookingAsk(reply) {
   .trim();
 }
 
+function modelMessage(message) {
+ const text = typeof message.content === 'string' ? message.content : '';
+ const images = Array.isArray(message.attachments) ? message.attachments.map(item => yelpImageUrl(item?.url || '')).filter(Boolean).slice(0, 4) : [];
+ const missing = message.photoMissing ? '\n[Internal: a photo was sent but did not sync. Do not say you saw it and do not ask for it again.]' : '';
+ if (!images.length) return { role: message.role, content: text + missing };
+ return { role: message.role, content: [{ type: 'text', text: (text || 'Customer sent a photo.') + missing }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))] };
+}
+function withoutPhotoResend(reply) {
+ return String(reply || '').replace(/[^.?!]*\b(?:resend|re-send|try sending|didn.?t come through|did not come through|can.?t see (?:the |your )?photo)\b[^.?!]*[.?!]?/gi, '').replace(/\s{2,}/g, ' ').trim();
+}
+function usableMessage(message) {
+ if (!message || !['user', 'assistant'].includes(message.role)) return false;
+ const text = typeof message.content === 'string' ? message.content.trim() : '';
+ return !!text || (Array.isArray(message.attachments) && message.attachments.length > 0);
+}
+
 export async function answerQuestion({ messages, notes, complete }) {
  if (!Array.isArray(messages) || !messages.length) throw new Error('Send a customer message.');
- if (messages.some(message => !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string' || !message.content.trim())) throw new Error('Send a customer message.');
+ if (messages.some(message => !usableMessage(message))) throw new Error('Send a customer message.');
  const latest = messages.filter(customerTurn).at(-1);
  if (!latest || !['user', 'assistant'].includes(latest.role)) throw new Error('Send a customer message.');
  const prompt = pricingPrompt(notes, { followUp: latest.role === 'assistant' });
- const sent = [{ role: 'system', content: prompt }, ...messages.map(({ role, content }) => ({ role, content }))];
+ const sent = [{ role: 'system', content: prompt }, ...messages.map(modelMessage)];
  let raw = await complete(sent);
  let parsed = parseJson(raw);
  let reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
@@ -59,6 +76,13 @@ export async function answerQuestion({ messages, notes, complete }) {
   parsed = parseJson(raw);
   reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
   if (unresolvedChoice(reply) && asksToBook(reply) && !wantsVisit(customerText)) reply = withoutBookingAsk(reply);
+ }
+ const missingPhoto = messages.some(message => message.photoMissing);
+ if (reply && missingPhoto && asksToResendPhoto(reply)) {
+  raw = await complete([...sent, { role: 'assistant', content: raw }, { role: 'user', content: 'Rewrite the reply as the same JSON. A photo was mentioned but the file did not sync. Do not say you saw a photo. Do not ask the customer to send, resend, or attach a photo. Continue from the text already in the conversation. Say we, not I.' }]);
+  parsed = parseJson(raw);
+  reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
+  if (asksToResendPhoto(reply)) reply = withoutPhotoResend(reply);
  }
  if (!reply) throw new Error('The model returned an empty reply.');
  const nextActor = parsed?.nextActor === 'lux' || parsed?.nextActor === 'customer' ? parsed.nextActor : '';

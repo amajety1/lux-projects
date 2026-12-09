@@ -114,7 +114,9 @@ test('yes after the offered Wednesday time simulates a booking, and a retry does
  assert.equal(offered.activity.understood.emailPresent, true);
  const booked = await turn(state, 'yes book it', remote);
  const booking = bookingStep(booked.activity);
- assert.match(booked.reply, /simappt/);
+ assert.match(booked.reply, /You're booked for a drop-off on Wednesday, December 9 at 4:00 PM/);
+ assert.doesNotMatch(booked.reply, /simappt/);
+ assert.match(booking.result, /simappt/);
  assert.equal(booking.booking, 'simulated');
  assert.equal(booking.freshRequest, true);
  assert.equal(booking.repeatedStored, false);

@@ -86,7 +86,7 @@ function deniesConfirmation(text) {
 async function safeReply(complete, messages, action, extra) {
  const booking = toolResult(action, extra);
  const request = replyRequest({messages, booking, priceDraft: extra.priceDraft || ''});
- const guard = text => replyGuard(text, {appointmentId: extra.appointmentId || '', availability: booking.availability});
+ const guard = text => replyGuard(text, {appointmentId: extra.appointmentId || '', availability: booking.availability, photoMissing: (messages || []).some(message => message.photoMissing)});
  let reply = '';
  let failure = null;
  try { reply = await readReply(complete, request); }

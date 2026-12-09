@@ -1,5 +1,5 @@
 import {messageWrites,saveMessages} from './chat-store';
-import {attachmentsOf,cleanMessage} from './chat-messages.mjs';
+import {attachmentsOf,cleanMessage,customerPhotoMessage} from './chat-messages.mjs';
 import {env} from 'cloudflare:workers';
 import {BUSINESS,DUMMY,hash} from './yelp-reply-policy.mjs';
 import {newAttention} from './attention-policy.mjs';
@@ -26,7 +26,7 @@ export async function yelpInbound(req:Request){
   const cacheKey='yelp-thread:'+v.leadId,row=await db.prepare('SELECT value FROM cache WHERE key=?').bind(cacheKey).first<{value:string}>();
   let c=row?JSON.parse(row.value):null;
   if(!c){try{const {loadLeadConversation}=await import('./inbox-feed.mjs');c=await loadLeadConversation(db,v.leadId);}catch(error){if(!/no such table/i.test(String((error as Error)?.message||error)))throw error;}}
-  const now=new Date().toISOString(),message={role:v.role,content:typeof v.text==='string'?v.text:'',attachments:attachmentsOf(v),eventId:v.eventId,receivedAt:now,...(v.at?{at:new Date(v.at).toISOString()}:{})};
+  const now=new Date().toISOString(),photo=customerPhotoMessage({...v,content:typeof v.text==='string'?v.text:''}),message={role:v.role,content:typeof v.text==='string'?v.text:'',attachments:photo.attachments,eventId:v.eventId,receivedAt:now,...(v.at?{at:new Date(v.at).toISOString()}:{}),...(photo.photoMissing?{photoMissing:true}:{})};
   c=c||{id:'yelp:'+v.leadId,leadId:v.leadId,source:v.leadId===DUMMY?'test':'live',contactId:'',name:typeof v.customerName==='string'?v.customerName.slice(0,150):'Yelp customer',messages:[],updated:now,events:0,pending:false,status:'Human follow-up'};
   const known=c.messages.some((m:any)=>m.eventId===v.eventId);
   const echo=v.role==='assistant'&&c.messages.some((m:any)=>m.content===v.text&&m.eventId?.startsWith('manual:')&&Math.abs(Date.parse(m.sentAt)-Date.parse(v.at||now))<600000);
@@ -37,7 +37,7 @@ export async function yelpInbound(req:Request){
    const mode=(env as unknown as {YELP_AGENT_MODE?:string}).YELP_AGENT_MODE;
    const item={...newAttention(c,{reason:'New customer message — reply needed.'},'yelp-sync',now),automationEligible:mode==='production'||mode==='test'&&v.leadId===DUMMY,inboundEventId:v.eventId};
    statements.push(db.prepare("INSERT INTO attention_queue(id,value,revision) VALUES(?,?,1) ON CONFLICT(id) DO UPDATE SET value=json_set(attention_queue.value,'$.status',CASE WHEN json_extract(attention_queue.value,'$.status')='claimed' THEN 'claimed' ELSE 'open' END,'$.reason','New customer message — reply needed.','$.updated',?,'$.inboundEventId',?,'$.revision',CAST(attention_queue.revision AS INTEGER)+1),revision=CAST(attention_queue.revision AS INTEGER)+1").bind(c.id,JSON.stringify(item),now,v.eventId));
-   statements.push(db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+v.leadId+':'+v.eventId,JSON.stringify({businessId:BUSINESS,leadId:v.leadId,eventId:v.eventId,text:typeof v.text==='string'&&v.text?v.text:'[Customer sent a photo]',attachments:attachmentsOf(v),at:v.at,receivedAt:now})));
+   statements.push(db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+v.leadId+':'+v.eventId,JSON.stringify({businessId:BUSINESS,leadId:v.leadId,eventId:v.eventId,text:typeof v.text==='string'&&v.text?v.text:'[Customer sent a photo]',attachments:photo.attachments,...(photo.photoMissing?{photoMissing:true}:{}),at:v.at,receivedAt:now})));
   }
   if(v.role==='assistant'&&!known){
    const rows=await db.prepare("SELECT key,value FROM cache WHERE (key LIKE 'agent-job:%' OR key LIKE 'manual-reply:%' OR key LIKE 'follow-up:%') AND json_extract(value,'$.leadId')=?").bind(v.leadId).all<{key:string,value:string}>();

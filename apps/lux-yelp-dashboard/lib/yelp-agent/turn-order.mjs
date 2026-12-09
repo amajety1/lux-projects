@@ -1,3 +1,4 @@
+import {customerPhotoMessage} from '../chat-messages.mjs';
 // Customer time (`at`) is the turn order. A webhook can arrive late, so a
 // receipt time only counts when the message itself has no timestamp.
 export function eventClock(event,messages=[]){
@@ -44,7 +45,11 @@ export function foldOlderEvents(messages,events,current){
  const added=[];
  for(const ev of events||[]){
   if(!ev?.eventId||ev.eventId===current?.eventId||ids.has(ev.eventId)||isNewerThan(ev,current,messages))continue;
-  added.push({role:'user',content:ev.text,eventId:ev.eventId,at:ev.at||ev.receivedAt||''});
+  const content=typeof ev.text==='string'?ev.text:'';
+  const {attachments, photoMissing}=customerPhotoMessage({...ev, content, text: content});
+  const message={role:'user',content,eventId:ev.eventId,at:ev.at||ev.receivedAt||'',attachments};
+  if(photoMissing)message.photoMissing=true;
+  added.push(message);
   ids.add(ev.eventId);
  }
  if(!added.length)return {messages:messages||[],added};

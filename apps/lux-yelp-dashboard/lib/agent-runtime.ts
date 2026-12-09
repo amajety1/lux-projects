@@ -1,5 +1,5 @@
 import {saveMessages} from './chat-store';
-import {mergeThreads} from './chat-messages.mjs';
+import {attachmentsOf, mergeThreads} from './chat-messages.mjs';
 import {env} from 'cloudflare:workers';
 import {createWorkflow,BUSINESS} from './yelp-agent/workflow.mjs';
 import {fingerprint} from './yelp-agent/agent.mjs';
@@ -34,7 +34,7 @@ export async function agentRuntime(req:Request){
  const get=async(key:string)=>{const r=await db.prepare('SELECT value FROM cache WHERE key=?').bind(key).first<{value:string}>();return r?JSON.parse(r.value):null;};
  const set=async(key:string,v:any)=>{await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(key,JSON.stringify(v)).run();};
  const store={get,set,
-  async acceptIncoming(e:any){const phone=formatPhone(e.customerPhone||e.phone||e.phoneNumber||e.temporaryPhoneNumber||e.temporary_phone_number);const email=formatEmail(e.customerEmail||e.email)||relayEmail(e.temporaryEmailAddress||e.temporary_email_address);if(e.customerName||phone||email||e.customerProfileUrl)await saveCustomerIdentity({...e,phone,email});await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind('agent-incoming:'+e.leadId+':'+e.eventId,JSON.stringify(e)).run();},
+  async acceptIncoming(e:any){const phone=formatPhone(e.customerPhone||e.phone||e.phoneNumber||e.temporaryPhoneNumber||e.temporary_phone_number);const email=formatEmail(e.customerEmail||e.email)||relayEmail(e.temporaryEmailAddress||e.temporary_email_address);if(e.customerName||phone||email||e.customerProfileUrl)await saveCustomerIdentity({...e,phone,email});const key='agent-incoming:'+e.leadId+':'+e.eventId;const prior=await get(key);const found=attachmentsOf(e);if(!prior){await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind(key,JSON.stringify({...e,attachments:found})).run();return;}if(found.length&&!attachmentsOf(prior).length)await db.prepare('UPDATE cache SET value=? WHERE key=?').bind(JSON.stringify({...prior,attachments:found}),key).run();},
   async listIncoming(lead:string){const rows=await db.prepare("SELECT value FROM cache WHERE key LIKE ?").bind('agent-incoming:'+lead+':%').all<{value:string}>();return rows.results.map(r=>JSON.parse(r.value)).filter(e=>e.leadId===lead);},
   async unhandledIncoming(lead:string,event:string,processed:string[]){const events=await store.listIncoming(lead);const current=events.find(e=>e.eventId===event)||{eventId:event};return events.filter(e=>e.eventId!==event&&!processed.includes(e.eventId)&&isNewerThan(e,current));},
   async insertAttention(lead:string,item:any){await db.prepare('INSERT INTO attention_queue(id,value,revision) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING').bind('yelp:'+lead,JSON.stringify(item),String(item.revision||1)).run();},

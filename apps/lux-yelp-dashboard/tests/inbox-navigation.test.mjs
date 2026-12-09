@@ -175,6 +175,15 @@ test('a failed follow-up stays visible',async()=>{
  assert.match(p.get('#detail').innerHTML,/was not sent again/);
  assert.match(p.get('#detail').innerHTML,/send-state failed/);
 });
+test('a synced photo is shown and a missing photo is only an internal flag',async()=>{
+ const photo='https://s3-media0.fl.yelpcdn.com/bphoto/hood.jpg';
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Cherry C.',name:'Cherry C.',source:'live',updated:'2026-12-09T19:30:00Z',messages:[{role:'user',content:"Here's a photo",eventId:'photo-1',at:'2026-12-09T19:23:00Z',attachments:[{url:photo,type:'image',name:'Customer photo'}]},{role:'user',content:"Here's a photo",eventId:'photo-2',at:'2026-12-09T19:40:00Z',photoMissing:true}]}]);
+ const html=p.get('#detail').innerHTML;
+ assert.match(html,new RegExp(photo.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+ assert.match(html,/<img /);
+ assert.match(html,/Photo did not sync from Yelp\. Internal only/);
+ assert.doesNotMatch(html,/resend/i);
+});
 test('composer shows the standard draft intent buttons',async()=>{
  const p=await inbox();
  assert.match(p.get('#detail').innerHTML,/Normal reply/);

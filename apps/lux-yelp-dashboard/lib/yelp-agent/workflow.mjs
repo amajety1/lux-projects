@@ -10,6 +10,7 @@ import {readAvailability} from '../availability.mjs';
 import {linkDecision} from '../contact-link.mjs';
 import {migrateVerified} from '../conversation-understanding.mjs';
 import {handleCustomerTurn} from './customer-turn.mjs';
+import {attachmentsOf, customerPhotoMessage} from '../chat-messages.mjs';
 import {createActivity, recordGhlCall} from '../agent-activity.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -17,8 +18,19 @@ const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
 const statePrefix='LUX_YELP_STATE_V1:';
 const suppressed=(lead,reason)=>({action:'stop',reply:'',lead_id:lead,reason});
 function validEvent(e,mode){
- if(!['test','production'].includes(mode)||e.businessId!==BUSINESS||e.userType!=='CONSUMER'||!/^[-_A-Za-z0-9]{1,100}$/.test(e.leadId||'')||typeof e.eventId!=='string'||!e.eventId.trim()||e.eventId.length>200||typeof e.text!=='string'||!e.text.trim()||e.text.length>8000||typeof (e.original||'')!=='string'||(e.original||'').length>8000)throw Error('Invalid Yelp event');
+ const text=typeof e.text==='string'?e.text:'';
+ if(!['test','production'].includes(mode)||e.businessId!==BUSINESS||e.userType!=='CONSUMER'||!/^[-_A-Za-z0-9]{1,100}$/.test(e.leadId||'')||typeof e.eventId!=='string'||!e.eventId.trim()||e.eventId.length>200||(typeof e.text!=='string'&&!attachmentsOf(e).length)||(!text.trim()&&!attachmentsOf(e).length)||text.length>8000||typeof (e.original||'')!=='string'||(e.original||'').length>8000)throw Error('Invalid Yelp event');
  if(mode==='test'&&e.leadId!==DUMMY)throw Error('Only the owned dummy lead is enabled');
+}
+function rememberedMessage(event, at){
+ const content=typeof event.text==='string'?event.text:'';
+ const {attachments, photoMissing}=customerPhotoMessage({...event, content, text: content});
+ const message={role:'user', content, eventId:event.eventId, at, attachments};
+ if(photoMissing)message.photoMissing=true;
+ return message;
+}
+function modelView(messages){
+ return (messages||[]).map(message=>({role:message.role, content:message.content||'', ...(message.attachments?.length?{attachments:message.attachments}:{}), ...(message.photoMissing?{photoMissing:true}:{})}));
 }
 export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms)),onActivity,callSource,activityScope,activityDeployment,holdBooking=false,beforeCommit,afterCommit}={}){
  const source=fingerprint(pricing);
@@ -239,7 +251,10 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
     j.phase='suppressed';await store.set(key,j);await store.release(lock,key);return response(j);
    }
    if(!s.messages.length&&e.original&&e.original!==e.text)s.messages.push({role:'user',content:e.original});
-   if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:eventAt||receivedAt});
+   const remembered=rememberedMessage(e, eventAt||receivedAt);
+   const existing=s.messages.find(m=>m.eventId===e.eventId);
+   if(!existing)s.messages.push(remembered);
+   else if(!existing.attachments?.length&&remembered.attachments.length){existing.attachments=remembered.attachments;delete existing.photoMissing;}
    const incoming=await listIncoming(e.leadId);
    if(incoming.some(ev=>isNewerThan(ev,current,s.messages))){
     if(!c){c=await createShell(e.leadId,eventFacts.displayName);j.contactId=c.id;}
@@ -269,7 +284,7 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
     activity.early('prepare',s.stopped?'The conversation is stopped. No appointment request was attempted.':'The bot is paused. No appointment request was attempted.');
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
-   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:s.messages.map(({role,content})=>({role,content})),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),activity,resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:request=>loadBookingSchedule(api,{...(request||{}),now:new Date(now())}),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:async request=>{if(beforeCommit)await beforeCommit(request);const result=await commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id,holdUntilApproved:holdBooking===true},now:new Date(now())});return afterCommit?afterCommit(result,api):result;}});
+   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:modelView(s.messages),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),activity,resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:request=>loadBookingSchedule(api,{...(request||{}),now:new Date(now())}),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:async request=>{if(beforeCommit)await beforeCommit(request);const result=await commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id,holdUntilApproved:holdBooking===true},now:new Date(now())});return afterCommit?afterCommit(result,api):result;}});
    c=turn.contact||c;j.availabilityOnly=!!turn.availabilityOnly;if(!c&&!j.availabilityOnly)throw Error('Lead contact not found yet');j.contactId=c?.id||'';s.verified=turn.verified||s.verified;
    s.contact={phoneDeclined:!!s.verified.phoneRefused,emailDeclined:!!s.verified.emailRefused,askedPhone:!!(s.verified.phone||s.verified.phoneRefused),askedEmail:!!(s.verified.email||s.verified.emailRefused)};
    s.scheduling={service:s.verified.service||'',preference:s.verified.preference||null,offers:s.verified.offers||[],specialConfirmed:!!s.verified.specialConfirmed};
@@ -278,7 +293,7 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
    if(c?.identityConflicts?.some(item=>item.field==='phone'||item.field==='email')&&s.schedule&&!/was not replaced|Nothing was merged/.test(s.schedule.detail||''))s.schedule.detail+=' A different phone or email was not replaced on this customer.';
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s,{contact:!j.availabilityOnly});await store.set(key,j);await snapshot(j,s,'Preparing reply');
-   const result=turn.useDraft?await draft({messages:s.messages.map(({role,content})=>({role,content})),pricing,complete,reviewComplete}):turn.result;j.result=result;
+   const result=turn.useDraft?await draft({messages:modelView(s.messages),pricing,complete,reviewComplete}):turn.result;j.result=result;
    const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';
@@ -327,14 +342,14 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
   }
   if(inspect)return {inspectionOnly:true,customerMessagesSent:0,phase:j.phase,contactId:c?.id||'',pending:s.pending||null,stopped:!!s.stopped,humanOwned:!!s.humanOwned,attention: q||null,unhandledEvents:unseen.map(e=>e.eventId),candidate:j.result?.candidate,review:j.result?.attempts?.at(-1)?.review};
   if(unseen.length){
-   for(const e of unseen)if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push({role:'user',content:e.text,eventId:e.eventId,at:e.receivedAt});
+   for(const e of unseen)if(!s.messages.some(m=>m.eventId===e.eventId))s.messages.push(rememberedMessage(e, e.receivedAt));
    await alert(j,s,'Another customer message arrived while this reply was being prepared. This draft was cancelled. The newer message can still get its own automatic reply.',j.reply);
    await save(c,s,{contact:!j.availabilityOnly});await snapshot(j,s,'Human follow-up');
    j.phase='held';await store.set(key,j);await store.release('agent-lock:'+j.leadId,key);return suppressed(j.leadId,'Stale draft cancelled');
   }
   const olderLate=incoming.filter(ev=>ev.eventId!==j.eventId&&!s.messages.some(m=>m.eventId===ev.eventId)&&!isNewerThan(ev,currentEvent,s.messages));
   if(olderLate.length){
-   for(const ev of olderLate){s.messages.push({role:'user',content:ev.text,eventId:ev.eventId,at:ev.at||ev.receivedAt||''});if(!s.processedEventIds.includes(ev.eventId))s.processedEventIds.push(ev.eventId);}
+   for(const ev of olderLate){s.messages.push(rememberedMessage(ev, ev.at||ev.receivedAt||''));if(!s.processedEventIds.includes(ev.eventId))s.processedEventIds.push(ev.eventId);}
    await save(c,s,{contact:!j.availabilityOnly});
   }
   const claimedThisDraft=q?.status==='claimed'&&q.owner&&q.automationEventId===j.eventId;
