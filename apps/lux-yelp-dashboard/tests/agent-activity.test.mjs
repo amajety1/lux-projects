@@ -171,3 +171,40 @@ test('the dashboard panels load activity on demand', () => {
  const migration = fs.readFileSync(new URL('../drizzle/0007_agent_activity.sql', import.meta.url), 'utf8');
  for (const statement of ACTIVITY_SQL) assert.equal(migration.includes(statement.split('\n')[0]), true);
 });
+
+test('the activity panel separates an empty GHL response, backend rejections, and a failed lookup', () => {
+ const lookup = {
+  outcomeText: 'Backend rejected all slots.',
+  request: {serviceName: 'window tint', purpose: 'drop-off', calendarName: 'window tint', calendarId: 'KRLkzmUTThE1vuwKljhB', range: '2026-12-10T05:00:00.000Z to 2026-12-11T04:59:00.000Z', timezone: 'America/New_York'},
+  rules: {hours: 'Monday-Saturday 09:00-18:00, Sunday closed', durationMinutes: 120, bufferMinutes: 60, notice: '2 hours', horizon: '28 days'},
+  ghlCount: 1,
+  ghlSlots: ['2026-12-10T15:00:00.000Z'],
+  rejectedCount: 1,
+  rejected: [{start: '2026-12-10T15:00:00.000Z', reason: 'conflict', appointment: {id: 'appt-keep', start: '2026-12-10T15:00:00.000Z', end: '2026-12-10T17:00:00.000Z'}}],
+  passedCount: 0,
+  passed: [],
+ };
+ function texts(node) {
+  return [node.textContent, ...(node.children || []).flatMap(texts)].filter(Boolean);
+ }
+ function render(page) {
+  const html = fs.readFileSync(new URL(page, import.meta.url), 'utf8');
+  const start = html.indexOf('function activityLine');
+  const source = html.slice(start, html.indexOf('return root}', start) + 'return root}'.length);
+  const document = {createElement() { const node = {className: '', textContent: '', children: []}; node.append = function (...kids) { this.children.push(...kids); }; return node; }};
+  const renderActivity = new Function('document', `${source}\nreturn renderActivity;`)(document);
+  return texts(renderActivity({id: 'act1', at: '2026-12-10T15:00:00.000Z', steps: [{kind: 'availability', name: 'Availability', outcome: 'read', transport: 'live', result: lookup.outcomeText, request: {lookup}}], reply: {source: 'model'}})).join('\n');
+ }
+ for (const page of ['../lib/inbox.html', '../lib/agent-preview.html']) {
+  const shown = render(page);
+  assert.match(shown, /Requested: window tint · drop-off/);
+  assert.match(shown, /Calendar: window tint KRLkzmUTThE1vuwKljhB/);
+  assert.match(shown, /America\/New_York/);
+  assert.match(shown, /duration 120 min · buffer 60 min · notice 2 hours · horizon 28 days/);
+  assert.match(shown, /GHL returned 1 slot: 2026-12-10T15:00:00.000Z/);
+  assert.match(shown, /Backend rejected 1: 2026-12-10T15:00:00.000Z conflict \(appointment appt-keep 2026-12-10T15:00:00.000Z to 2026-12-10T17:00:00.000Z\)/);
+  assert.match(shown, /Passed to the reply: 0/);
+  assert.match(shown, /Backend rejected all slots/);
+  assert.doesNotMatch(shown, /no availability/i);
+ }
+});

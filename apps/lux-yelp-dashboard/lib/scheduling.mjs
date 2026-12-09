@@ -1,5 +1,5 @@
-// Shop scheduling rules confirmed 2026-12-06. These supersede the older GHL
-// hours, notices, and the idea that every consultation goes on Custom Consultation.
+// Shop scheduling rules confirmed 2026-12-06. Vinyl and PPF consultations use the
+// Custom Consultation calendar. Direct services keep their own calendars.
 export const ZONE = 'America/New_York';
 export const HORIZON_MS = 28 * 24 * 60 * 60 * 1000;
 export const SLOT_STEP = 30;
@@ -42,6 +42,11 @@ export const ASK_TIME_CONSULT = 'What day and time works for the consultation?';
 
 export function serviceByCalendar(id) {
  return Object.values(SERVICES).find(service => service.calendarId === id) || null;
+}
+export function visitCalendar(service, purpose) {
+ if (!service || purpose !== 'consultation' || (service.key !== 'ppf' && service.key !== 'vinyl')) return service;
+ const custom = SERVICES.custom;
+ return {...service, calendarId: custom.calendarId, duration: custom.duration, buffer: custom.buffer, noticeConsultation: custom.noticeConsultation || 0, latestStart: custom.latestStart, allowPastClose: !!custom.allowPastClose, dailyDropOff: 0, pool: custom.pool};
 }
 export function noticeMs(service, purpose) {
  if (purpose === 'consultation') return service.noticeConsultation || 0;
@@ -123,39 +128,46 @@ export function eventPurpose(event) {
 function eventBuffer(event) {
  return serviceByCalendar(event.calendarId)?.buffer || 0;
 }
-function overlaps(start, end, events, extraBuffer) {
+function blockingEvent(start, end, events, extraBuffer) {
  const left = start;
  const right = end + extraBuffer * 60000;
- return events.some(event => {
+ return events.find(event => {
   if (!active(event)) return false;
   const eventStart = Date.parse(event.start || event.startTime);
   const eventEnd = Date.parse(event.end || event.endTime);
   if (!Number.isFinite(eventStart) || !Number.isFinite(eventEnd)) return false;
   const blockedUntil = eventEnd + eventBuffer(event) * 60000;
   return left < blockedUntil && eventStart < right;
- });
+ }) || null;
+}
+function appointmentFacts(event) {
+ if (!event) return null;
+ return {id: String(event.id || ''), start: event.start || event.startTime || '', end: event.end || event.endTime || ''};
 }
 function sameDayDropOffs(events, calendarId, date) {
  return events.filter(event => active(event) && event.calendarId === calendarId && eventPurpose(event) !== 'consultation' && parts(new Date(event.start || event.startTime)).date === date);
 }
 export function slotAllowed({service, purpose, start, now, events = [], exceptions = {}}) {
+ const rules = visitCalendar(service, purpose);
  const when = start instanceof Date ? start : new Date(start);
  const local = parts(when);
  const hours = hoursFor(local.date, exceptions);
  if (hours.closed) return {ok: false, reason: 'closed'};
  const minutes = local.hour * 60 + local.minute;
  if (minutes < hours.open || minutes >= hours.close) return {ok: false, reason: 'outside hours'};
- if (service.latestStart != null && minutes > service.latestStart) return {ok: false, reason: 'latest start'};
- const end = new Date(when.getTime() + service.duration * 60000);
- if (!service.allowPastClose) {
+ if (rules.latestStart != null && minutes > rules.latestStart) return {ok: false, reason: 'latest start'};
+ const end = new Date(when.getTime() + rules.duration * 60000);
+ if (!rules.allowPastClose) {
   const endLocal = parts(end);
   if (endLocal.date !== local.date || endLocal.hour * 60 + endLocal.minute > hours.close) return {ok: false, reason: 'past close'};
  }
- if (when.getTime() < now.getTime() + noticeMs(service, purpose)) return {ok: false, reason: 'notice'};
+ if (when.getTime() < now.getTime() + noticeMs(rules, purpose)) return {ok: false, reason: 'notice'};
  if (when.getTime() > now.getTime() + HORIZON_MS) return {ok: false, reason: 'horizon'};
- const related = events.filter(event => event.calendarId === service.calendarId || (service.pool === 'tint' && serviceByCalendar(event.calendarId)?.pool === 'tint'));
- if (overlaps(when.getTime(), end.getTime(), related, service.buffer)) return {ok: false, reason: 'conflict'};
- if (service.dailyDropOff && purpose === 'drop_off' && sameDayDropOffs(events, service.calendarId, local.date).length) return {ok: false, reason: 'ppf daily drop-off'};
+ const related = events.filter(event => event.calendarId === rules.calendarId || (rules.pool === 'tint' && serviceByCalendar(event.calendarId)?.pool === 'tint'));
+ const blocker = blockingEvent(when.getTime(), end.getTime(), related, rules.buffer);
+ if (blocker) return {ok: false, reason: 'conflict', appointment: appointmentFacts(blocker)};
+ const drops = rules.dailyDropOff && purpose === 'drop_off' ? sameDayDropOffs(events, rules.calendarId, local.date) : [];
+ if (drops.length) return {ok: false, reason: 'ppf daily drop-off', appointment: appointmentFacts(drops[0])};
  return {ok: true, end};
 }
 
@@ -176,9 +188,10 @@ export function openSlots({service, purpose, now, events = [], exceptions = {}})
 }
 
 export function creationFlags({service, purpose, start, now}) {
+ const rules = visitCalendar(service, purpose);
  const when = start instanceof Date ? start : new Date(start);
  if (when.getTime() > now.getTime() + HORIZON_MS) return {allow: false, reason: 'horizon', ignoreDateRange: false, ignoreFreeSlotValidation: false};
- return {allow: true, ignoreDateRange: purpose === 'consultation', ignoreFreeSlotValidation: service.key === 'ppf' && service.duration === 720};
+ return {allow: true, ignoreDateRange: purpose === 'consultation', ignoreFreeSlotValidation: rules.key === 'ppf' && rules.duration === 720};
 }
 
 export function staffAssignmentChanges(membersByKey) {
@@ -404,7 +417,7 @@ export function bookingResult(visit, result) {
  const purpose = result.purpose || visit.commit?.purpose || visit.memory?.purpose;
  const notification = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
  if (result.status === 'created' && result.appointmentId) {
-  const appointment = {id: result.appointmentId, calendarId: service.calendarId, service: service.name, purpose, start: result.start, end: result.end, timezone: ZONE, leadId: result.leadId || '', contactId: result.contactId || ''};
+  const appointment = {id: result.appointmentId, calendarId: result.calendarId || visitCalendar(service, purpose).calendarId, service: service.name, purpose, start: result.start, end: result.end, timezone: ZONE, leadId: result.leadId || '', contactId: result.contactId || ''};
   const reply = `You're booked for a ${service.name} ${kindLabel(purpose)} on ${formatWhen(result.start)}. That's the ${kindLabel(purpose)} time, not a promise the work will be finished that day.`;
   return {reply, handoff: false, nextActor: 'lux', handoffReason: '', memory: visit.memory, schedule: {needed: false, booked: true, missing: [], declined: visit.schedule?.declined || {phone: false, email: false}, detail: `${reply} Appointment ${result.appointmentId}.`, phase: 'booked', appointment, notification, at: result.start}, commit: null};
  }
@@ -417,12 +430,14 @@ export function bookingResult(visit, result) {
  return {reply: "I couldn't book that time. A person at the shop will finish scheduling.", handoff: true, nextActor: 'lux', handoffReason: detail, memory: {...visit.memory, offers: []}, schedule: {...visit.schedule, needed: true, booked: false, phase: 'failed', detail, appointment: null, notification}, commit: null};
 }
 
-export function calendarsForBooking(service) {
+export function calendarsForBooking(service, purpose = '') {
  if (!service) return [];
  if (service.pool === 'tint') return [SERVICES.tint, SERVICES.tintSpecial];
+ if (purpose === 'consultation' && (service.key === 'ppf' || service.key === 'vinyl')) return [SERVICES.custom];
  return [service];
 }
-export function bookingCalendarReason(service, calendar) {
+export function bookingCalendarReason(service, calendar, purpose = '') {
+ if (purpose === 'consultation' && (service.key === 'ppf' || service.key === 'vinyl') && calendar.key === 'custom') return 'consultation calendar';
  if (calendar.key === service.key) return 'selected service';
  if (service.pool === 'tint' && calendar.pool === 'tint') return 'shares tint capacity';
  return 'required for this booking';
@@ -430,6 +445,7 @@ export function bookingCalendarReason(service, calendar) {
 export function lockKeys(service, purpose, start) {
  if (service.pool === 'tint') return ['pool:tint'];
  if (service.key === 'ppf' && purpose === 'drop_off') return ['calendar:ppf', `ppf-day:${parts(new Date(start)).date}`];
+ if (purpose === 'consultation' && (service.key === 'ppf' || service.key === 'vinyl')) return ['calendar:custom'];
  if (service.key === 'ppf') return ['calendar:ppf'];
  return [`calendar:${service.key}`];
 }

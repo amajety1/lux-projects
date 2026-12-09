@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {LOCATION} from './yelp-agent/ghl-client.mjs';
-import {HORIZON_MS, SERVICES, ZONE, auditStaffChanges, bookingCalendarReason, calendarsForBooking, creationFlags, eventPurpose, exceptionsFromSchedule, isoWithOffset, lockKeys, parts, serviceByCalendar, slotAllowed, staffAssignmentChanges, zonedTimeToUtc} from './scheduling.mjs';
+import {HORIZON_MS, SERVICES, ZONE, auditStaffChanges, bookingCalendarReason, calendarsForBooking, creationFlags, eventPurpose, exceptionsFromSchedule, isoWithOffset, lockKeys, parts, serviceByCalendar, slotAllowed, staffAssignmentChanges, visitCalendar, zonedTimeToUtc} from './scheduling.mjs';
 
 const REQUIRED = ['calendars.readonly', 'calendars/events.readonly', 'calendars/events.write', 'contacts.readonly', 'contacts.write'];
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -123,15 +123,16 @@ export async function loadLiveSchedule(api, now = new Date()) {
 function overlapMs(service) {
  return (service.duration + service.buffer) * 60000;
 }
-export function bookingReadWindow(service, start, span, now) {
- const related = calendarsForBooking(service);
+export function bookingReadWindow(service, start, span, now, purpose = '') {
+ const rules = purpose ? visitCalendar(service, purpose) : service;
+ const related = calendarsForBooking(service, purpose);
  const lookback = Math.max(...related.map(overlapMs));
  const when = Date.parse(start || '');
  if (span === 'horizon' || !Number.isFinite(when)) return {start: now.getTime() - lookback, end: now.getTime() + HORIZON_MS, span: 'horizon'};
- const forward = overlapMs(service);
+ const forward = overlapMs(rules);
  let rangeStart = when - lookback;
  let rangeEnd = when + forward;
- if (service.dailyDropOff || span === 'day') {
+ if (rules.dailyDropOff || span === 'day') {
   const date = parts(new Date(when)).date;
   const [year, month, day] = date.split('-').map(Number);
   rangeStart = Math.min(rangeStart, zonedTimeToUtc(year, month, day, 0, 0).getTime());
@@ -157,17 +158,17 @@ async function hoursForCalendar(api, calendar) {
   throw error;
  }
 }
-export async function loadBookingSchedule(api, {serviceKey, start, span = 'slot', now = new Date()} = {}) {
+export async function loadBookingSchedule(api, {serviceKey, purpose = '', start, span = 'slot', now = new Date()} = {}) {
  const service = SERVICES[serviceKey];
  const clock = now instanceof Date ? now : new Date(now);
  if (!service) return {events: [], exceptions: {}, checks: [], attempted: false, error: 'The service calendar is not configured, so nothing was booked.'};
- const related = calendarsForBooking(service);
- const window = bookingReadWindow(service, start, span, clock);
+ const related = calendarsForBooking(service, purpose);
+ const window = bookingReadWindow(service, start, span, clock, purpose);
  const checks = [];
  const events = [];
  const exceptions = {};
  for (const calendar of related) {
-  const why = bookingCalendarReason(service, calendar);
+  const why = bookingCalendarReason(service, calendar, purpose);
   try {
    const schedule = await hoursForCalendar(api, calendar);
    Object.assign(exceptions, exceptionsFromSchedule(schedule));
@@ -260,13 +261,14 @@ export async function commitBooking({api, store, request, now = new Date()}) {
    if (!ok) return {status: 'busy', reason: 'Another booking for this calendar is already in progress.'};
    acquired.push(key);
   }
-  const idem = 'booking:' + hash([request.leadId, service.calendarId, request.purpose, request.start].join('\n'));
+  const calendarId = visitCalendar(service, request.purpose).calendarId;
+  const idem = 'booking:' + hash([request.leadId, calendarId, request.purpose, request.start].join('\n'));
   const existing = await store.get(idem);
   if (existing?.status === 'created' && existing.appointmentId) return {...existing, duplicate: true};
   if (existing?.status === 'uncertain' || existing?.status === 'pending') {
    try {
-    const found = await reconcile(api, {...request, calendarId: service.calendarId});
-    const settled = await adopt(store, idem, request, service, found);
+    const found = await reconcile(api, {...request, calendarId});
+    const settled = await adopt(store, idem, request, service, found, calendarId);
     if (settled) return settled;
    } catch { /* a failed reconcile still must not create a second copy until the retry below */ }
   }
@@ -275,7 +277,7 @@ export async function commitBooking({api, store, request, now = new Date()}) {
   let exceptions = request.exceptions || {};
   let checks = [];
   if (!supplied) {
-   const live = await loadBookingSchedule(api, {serviceKey: service.key, start: request.start, span: 'slot', now});
+   const live = await loadBookingSchedule(api, {serviceKey: service.key, purpose: request.purpose, start: request.start, span: 'slot', now});
    checks = live.checks || [];
    if (live.error) return {status: 'failed', error: live.error, checks, attempted: false, serviceKey: service.key, purpose: request.purpose, start: request.start};
    events = live.events;
@@ -287,19 +289,19 @@ export async function commitBooking({api, store, request, now = new Date()}) {
   const flags = creationFlags({service, purpose: request.purpose, start: request.start, now});
   if (!flags.allow) return {status: 'rejected', reason: flags.reason, serviceKey: service.key, purpose: request.purpose};
   if (request.holdUntilApproved === true) {
-   const preview = {contactId: request.contactId, calendarId: service.calendarId, service: service.name, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, timezone: ZONE};
-   const held = {status: 'awaiting-approval', pendingKey: idem, leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId, preview};
+   const preview = {contactId: request.contactId, calendarId, service: service.name, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, timezone: ZONE};
+   const held = {status: 'awaiting-approval', pendingKey: idem, leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId, preview};
    await store.set(idem, held);
    return {status: 'awaiting-approval', pendingKey: idem, preview, appointmentId: '', serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd};
   }
-  const body = {calendarId: service.calendarId, locationId: LOCATION, contactId: request.contactId, startTime: isoWithOffset(new Date(request.start)), endTime: isoWithOffset(decision.end), title: service.name, description: `luxPurpose=${request.purpose}`, appointmentStatus: 'confirmed', toNotify: false, ignoreDateRange: flags.ignoreDateRange, ignoreFreeSlotValidation: flags.ignoreFreeSlotValidation};
-  await store.set(idem, {status: 'pending', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId});
+  const body = {calendarId, locationId: LOCATION, contactId: request.contactId, startTime: isoWithOffset(new Date(request.start)), endTime: isoWithOffset(decision.end), title: service.name, description: `luxPurpose=${request.purpose}`, appointmentStatus: 'confirmed', toNotify: false, ignoreDateRange: flags.ignoreDateRange, ignoreFreeSlotValidation: flags.ignoreFreeSlotValidation};
+  await store.set(idem, {status: 'pending', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId});
   for (let attempt = 1; attempt <= 2; attempt++) {
    try {
     const created = await api('/calendars/events/appointments', 'POST', body);
     const id = appointmentId(created);
-    if (!id) return finish(store, idem, {status: 'uncertain', reason: 'GoHighLevel did not return an appointment id.', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId});
-    return await remember(store, idem, request, service, {id, start: request.start, end: reservedEnd});
+    if (!id) return finish(store, idem, {status: 'uncertain', reason: 'GoHighLevel did not return an appointment id.', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId});
+    return await remember(store, idem, request, service, {id, start: request.start, end: reservedEnd}, calendarId);
    } catch (error) {
     if (!timeout(error)) {
      const scope = scopeAdvice(error, 'calendars/events.write');
@@ -307,24 +309,24 @@ export async function commitBooking({api, store, request, now = new Date()}) {
      return finish(store, idem, {status: 'failed', error: `${error.message}.${scope}${mismatch ? ' ' + mismatch : ''}`, checks, attempted: true, serviceKey: service.key, purpose: request.purpose, start: request.start});
     }
     try {
-     const found = await reconcile(api, {...request, calendarId: service.calendarId});
-     const settled = await adopt(store, idem, request, service, found);
+     const found = await reconcile(api, {...request, calendarId});
+     const settled = await adopt(store, idem, request, service, found, calendarId);
      if (settled) return settled;
     } catch { /* retry only after a definite miss */ }
-    if (attempt === 2) return finish(store, idem, {status: 'uncertain', reason: 'The appointment request timed out and no matching appointment was found.', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId: service.calendarId});
+    if (attempt === 2) return finish(store, idem, {status: 'uncertain', reason: 'The appointment request timed out and no matching appointment was found.', leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: request.start, end: reservedEnd, calendarId});
    }
   }
  } finally {
   for (const key of acquired) await store.release(key, owner);
  }
 }
-async function adopt(store, idem, request, service, found) {
+async function adopt(store, idem, request, service, found, calendarId) {
  if (found?.ambiguous) return finish(store, idem, {status: 'uncertain', reason: 'More than one GoHighLevel appointment matches that time. Check the calendar before trying again.', serviceKey: service.key, purpose: request.purpose, start: request.start, end: request.end});
- if (found?.id) return remember(store, idem, request, service, found);
+ if (found?.id) return remember(store, idem, request, service, found, calendarId);
  return null;
 }
-async function remember(store, idem, request, service, found) {
- const record = {status: 'created', appointmentId: found.id, leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: found.start || request.start, end: found.end || request.end, calendarId: service.calendarId, notification: {sender: 'yelp', ghlAutomations: false, status: 'not-requested'}};
+async function remember(store, idem, request, service, found, calendarId) {
+ const record = {status: 'created', appointmentId: found.id, leadId: request.leadId, contactId: request.contactId, serviceKey: service.key, purpose: request.purpose, start: found.start || request.start, end: found.end || request.end, calendarId: calendarId || service.calendarId, notification: {sender: 'yelp', ghlAutomations: false, status: 'not-requested'}};
  await store.set(idem, record);
  await store.set('appointment:' + found.id, record);
  return record;

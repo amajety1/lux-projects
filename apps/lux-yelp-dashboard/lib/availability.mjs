@@ -1,6 +1,6 @@
 import {LOCATION} from './yelp-agent/ghl-client.mjs';
 import {normalizeEvent} from './ghl-booking.mjs';
-import {HORIZON_MS, SERVICES, ZONE, formatWhen, parts, slotAllowed, zonedTimeToUtc} from './scheduling.mjs';
+import {HORIZON_MS, SERVICES, ZONE, formatWhen, noticeMs, parts, slotAllowed, visitCalendar, zonedTimeToUtc} from './scheduling.mjs';
 
 const PAGE = 12;
 const MAX_KEPT = 40;
@@ -87,6 +87,47 @@ export function normalizeAvailabilityQuery(raw, {now = new Date(), saved = null,
  return {...base, showMore: false};
 }
 
+function noticeLabel(ms) {
+ if (!ms) return 'none';
+ const hours = ms / 3600000;
+ if (hours % 24 === 0) return `${hours / 24} ${hours === 24 ? 'day' : 'days'}`;
+ return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+}
+function lookupOutcome(kind, ghlCount, passedCount) {
+ if (kind === 'api-error') return {outcome: 'lookup-failed', outcomeText: 'Lookup failed.'};
+ if (!ghlCount) return {outcome: 'ghl-empty', outcomeText: 'GHL returned no slots.'};
+ if (!passedCount) return {outcome: 'rejected-all', outcomeText: 'Backend rejected all slots.'};
+ return {outcome: 'openings', outcomeText: 'Slots passed to the reply.'};
+}
+function buildLookup({service, rules, purpose, rangeStart, rangeEnd, ghlSlots, rejected, passed, kind}) {
+ const named = rules.calendarId === SERVICES.custom.calendarId ? SERVICES.custom.name : service.name;
+ const verdict = lookupOutcome(kind, ghlSlots.length, passed.length);
+ return {
+  ...verdict,
+  request: {
+   service: service.key,
+   serviceName: service.name,
+   purpose,
+   calendarId: rules.calendarId,
+   calendarName: named,
+   range: `${new Date(rangeStart).toISOString()} to ${new Date(rangeEnd).toISOString()}`,
+   timezone: ZONE,
+  },
+  rules: {
+   hours: 'Monday-Saturday 09:00-18:00, Sunday closed',
+   durationMinutes: rules.duration,
+   bufferMinutes: rules.buffer,
+   notice: noticeLabel(noticeMs(rules, purpose)),
+   horizon: '28 days',
+  },
+  ghlCount: ghlSlots.length,
+  ghlSlots: ghlSlots.slice(0, 24),
+  rejectedCount: rejected.length,
+  rejected: rejected.slice(0, 24),
+  passedCount: passed.length,
+  passed: passed.map(item => ({label: item.label, start: item.start, end: item.end})),
+ };
+}
 export async function readAvailability({api, query, now = new Date(), saved = null, savedService = ''}) {
  const normalized = alreadyNormalized(query) ? query : normalizeAvailabilityQuery(query, {now, saved, savedService: savedService || saved?.query?.service || ''});
  const at = new Date().toISOString();
@@ -95,10 +136,12 @@ export async function readAvailability({api, query, now = new Date(), saved = nu
  if (normalized.showMore && saved?.openings?.length) {
   const shown = saved.shown || 0;
   const page = saved.openings.slice(shown, shown + PAGE);
-  return {ok: true, queried: false, fromCache: true, kind: page.length ? 'openings' : 'empty', openings: page, all: saved.openings, more: shown + page.length < saved.openings.length, partial: !!saved.partial, shown: shown + page.length, calls: [], query: saved.query, searched: saved.query.windows, timezone: ZONE, at, exception: saved.exception || ''};
+  const lookup = saved.lookup ? {...saved.lookup, fromCache: true, passed: page.map(item => ({label: item.label, start: item.start, end: item.end})), passedCount: page.length, outcome: page.length ? 'openings' : saved.lookup.outcome, outcomeText: page.length ? 'Slots passed to the reply.' : saved.lookup.outcomeText} : null;
+  return {ok: true, queried: false, fromCache: true, kind: page.length ? 'openings' : 'empty', openings: page, all: saved.openings, more: shown + page.length < saved.openings.length, partial: !!saved.partial, shown: shown + page.length, calls: [], query: saved.query, searched: saved.query.windows, timezone: ZONE, at, exception: saved.exception || '', lookup};
  }
  const service = SERVICES[normalized.service];
  const purpose = normalized.purpose || service.purpose;
+ const rules = visitCalendar(service, purpose);
  const dates = normalized.windows.map(item => item.date).sort();
  const first = zonedTimeToUtc(+dates[0].slice(0, 4), +dates[0].slice(5, 7), +dates[0].slice(8, 10), 0, 0);
  const lastDate = dates[dates.length - 1];
@@ -109,13 +152,14 @@ export async function readAvailability({api, query, now = new Date(), saved = nu
  const events = [];
  let free;
  try {
-  const path = `/calendars/${service.calendarId}/free-slots?startDate=${start}&endDate=${end}&timezone=${encodeURIComponent(ZONE)}`;
-  calls.push({method: 'GET', path: `/calendars/${service.calendarId}/free-slots`, calendarId: service.calendarId, start, end});
+  const path = `/calendars/${rules.calendarId}/free-slots?startDate=${start}&endDate=${end}&timezone=${encodeURIComponent(ZONE)}`;
+  calls.push({method: 'GET', path: `/calendars/${rules.calendarId}/free-slots`, calendarId: rules.calendarId, start, end});
   free = await api(path);
  } catch (error) {
-  return {ok: false, queried: true, kind: 'api-error', error: error instanceof Error ? error.message : 'Calendar read failed', openings: [], calls, query: normalized, searched: normalized.windows, timezone: ZONE, at};
+  const lookup = buildLookup({service, rules, purpose, rangeStart: start, rangeEnd: end, ghlSlots: [], rejected: [], passed: [], kind: 'api-error'});
+  return {ok: false, queried: true, kind: 'api-error', error: error instanceof Error ? error.message : 'Calendar read failed', openings: [], calls, query: normalized, searched: normalized.windows, timezone: ZONE, at, lookup};
  }
- const eventCalendars = service.pool === 'tint' ? [SERVICES.tint.calendarId, SERVICES.tintSpecial.calendarId] : [service.calendarId];
+ const eventCalendars = service.pool === 'tint' ? [SERVICES.tint.calendarId, SERVICES.tintSpecial.calendarId] : [rules.calendarId];
  for (const calendarId of eventCalendars) {
   if (calls.length >= 4) break;
   try {
@@ -124,21 +168,35 @@ export async function readAvailability({api, query, now = new Date(), saved = nu
    const data = await api(path);
    for (const event of data.events || data.appointments || []) events.push(normalizeEvent(event, calendarId));
   } catch (error) {
-   return {ok: false, queried: true, kind: 'api-error', error: error instanceof Error ? error.message : 'Existing appointments could not be read', openings: [], calls, query: normalized, searched: normalized.windows, timezone: ZONE, at, note: 'Existing appointments could not be read, so openings were not listed.'};
+   const seenSlots = [];
+   for (const startText of parseFreeSlots(free)) {
+    const when = new Date(startText);
+    if (Number.isFinite(when.getTime())) seenSlots.push(when.toISOString());
+   }
+   const lookup = buildLookup({service, rules, purpose, rangeStart: start, rangeEnd: end, ghlSlots: [...new Set(seenSlots)], rejected: [], passed: [], kind: 'api-error'});
+   return {ok: false, queried: true, kind: 'api-error', error: error instanceof Error ? error.message : 'Existing appointments could not be read', openings: [], calls, query: normalized, searched: normalized.windows, timezone: ZONE, at, note: 'Existing appointments could not be read, so openings were not listed.', lookup};
   }
  }
  const exclude = new Set(normalized.exclude || []);
  const accepted = [];
+ const rejected = [];
+ const ghlSlots = [];
  const seen = new Set();
  for (const startText of parseFreeSlots(free)) {
   const when = new Date(startText);
   if (!Number.isFinite(when.getTime()) || seen.has(when.toISOString())) continue;
+  seen.add(when.toISOString());
+  ghlSlots.push(when.toISOString());
   const decision = slotAllowed({service, purpose, start: when, now, events, exceptions: {}});
-  if (!decision.ok) continue;
   const local = parts(when);
   const minutes = local.hour * 60 + local.minute;
-  if (!matchesWindow(local, normalized.windows) || exclude.has(minutes)) continue;
-  seen.add(when.toISOString());
+  let reason = decision.ok ? '' : decision.reason;
+  if (!reason && !matchesWindow(local, normalized.windows)) reason = 'outside requested window';
+  else if (!reason && exclude.has(minutes)) reason = 'excluded time';
+  if (reason) {
+   rejected.push({start: when.toISOString(), reason, ...(decision.appointment ? {appointment: decision.appointment} : {})});
+   continue;
+  }
   accepted.push({start: when.toISOString(), end: decision.end.toISOString(), date: local.date, minutes, label: formatWhen(when.toISOString())});
  }
  accepted.sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
@@ -146,6 +204,7 @@ export async function readAvailability({api, query, now = new Date(), saved = nu
  const unique = accepted.slice(0, MAX_KEPT);
  const page = unique.slice(0, normalized.limit || PAGE);
  const exception = service.key === 'ppf' && purpose === 'drop_off' ? 'PPF drop-off free slots are filtered by the 12-hour job and one drop-off per day. GoHighLevel free slots do not encode those rules.' : '';
+ const lookup = buildLookup({service, rules, purpose, rangeStart: start, rangeEnd: end, ghlSlots, rejected, passed: page, kind: page.length ? 'openings' : 'empty'});
  return {
   ok: true,
   queried: true,
@@ -161,5 +220,6 @@ export async function readAvailability({api, query, now = new Date(), saved = nu
   timezone: ZONE,
   at,
   exception,
+  lookup,
  };
 }

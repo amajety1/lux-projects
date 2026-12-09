@@ -129,6 +129,44 @@ test('an empty day, a calendar failure, and a missing appointment read stay diff
  assert.equal(unread.openings.length, 0);
 });
 
+test('a lookup records GHL slots, backend rejections, and a failed read separately', async () => {
+ const none = client({free: {'2026-12-10': {slots: []}}});
+ const empty = await readAvailability({api: none.api, now, query: {intent: 'browse', service: 'tint', windows: [{date: '2026-12-10'}]}});
+ assert.equal(empty.kind, 'empty');
+ assert.equal(empty.lookup.outcome, 'ghl-empty');
+ assert.equal(empty.lookup.outcomeText, 'GHL returned no slots.');
+ assert.equal(empty.lookup.ghlCount, 0);
+ const sunday = client({free: {'2026-12-13': {slots: [stamp('2026-12-13', 10, 0)]}}});
+ const closed = await readAvailability({api: sunday.api, now, query: {intent: 'browse', service: 'tint', windows: [{date: '2026-12-13'}]}});
+ assert.equal(closed.kind, 'empty');
+ assert.equal(closed.lookup.outcome, 'rejected-all');
+ assert.equal(closed.lookup.outcomeText, 'Backend rejected all slots.');
+ assert.equal(closed.lookup.ghlCount, 1);
+ assert.equal(closed.lookup.rejected[0].reason, 'closed');
+ assert.equal(closed.lookup.passedCount, 0);
+ const blockedStart = zonedTimeToUtc(2026, 12, 10, 10, 0).toISOString();
+ const blockedEnd = zonedTimeToUtc(2026, 12, 10, 12, 0).toISOString();
+ const blocked = client({free: {'2026-12-10': {slots: [stamp('2026-12-10', 10, 0), stamp('2026-12-10', 13, 0)]}}, events: [{id: 'appt-keep', calendarId: SERVICES.tint.calendarId, startTime: blockedStart, endTime: blockedEnd, appointmentStatus: 'confirmed', contactId: 'other-person', title: 'Pat Customer', description: 'pat@example.com'}]});
+ const partial = await readAvailability({api: blocked.api, now, query: {intent: 'browse', service: 'tint', windows: [{date: '2026-12-10'}]}});
+ assert.equal(partial.kind, 'openings');
+ assert.equal(partial.lookup.outcome, 'openings');
+ assert.equal(partial.lookup.request.calendarId, SERVICES.tint.calendarId);
+ assert.equal(partial.lookup.rules.durationMinutes, 120);
+ assert.equal(partial.lookup.rules.bufferMinutes, 60);
+ assert.equal(partial.lookup.rules.notice, '2 hours');
+ assert.equal(partial.lookup.rejected[0].appointment.id, 'appt-keep');
+ assert.equal(partial.lookup.rejected[0].appointment.start, blockedStart);
+ assert.equal(partial.lookup.rejected[0].appointment.end, blockedEnd);
+ assert.equal(JSON.stringify(partial.lookup).includes('pat@example.com') || JSON.stringify(partial.lookup).includes('other-person'), false);
+ assert.deepEqual(partial.openings.map(slot => slot.start), partial.lookup.passed.map(slot => slot.start));
+ const down = client({fail: '/free-slots', free: {}});
+ const failure = await readAvailability({api: down.api, now, query: {intent: 'browse', service: 'ceramic', windows: [{date: '2026-12-10'}]}});
+ assert.equal(failure.kind, 'api-error');
+ assert.equal(failure.lookup.outcome, 'lookup-failed');
+ assert.equal(failure.lookup.outcomeText, 'Lookup failed.');
+ assert.equal(failure.lookup.ghlCount, 0);
+});
+
 test('free-slot strings and slot objects are both kept', () => {
  assert.deepEqual(parseFreeSlots({'2026-12-10': {slots: [stamp('2026-12-10', 9, 0), {startTime: stamp('2026-12-10', 10, 0)}]}}).length, 2);
 });
@@ -170,4 +208,17 @@ test('the dashboard trace shows the query, the live reads, and a clarification',
  assert.match(second.availability.clarification, /Which service/);
  assert.equal(second.availability.calls.length, 0);
  assert.equal(second.writes.length, 0);
+ const quiet = createTestSession({owner: 'sam', mode: 'simulated', now});
+ const emptyFetch = async (url, init = {}) => {
+  const path = new URL(url).pathname;
+  if (path === '/contacts/search') return Response.json({contacts: []});
+  if (path.endsWith('/free-slots')) return Response.json({'2026-12-10': {slots: []}});
+  if (path === '/calendars/events') return Response.json({events: []});
+  return Response.json({message: 'missing'}, {status: 404});
+ };
+ const emptyTurn = await runTestTurn(quiet, {text: "What's available tomorrow for window tint?", token: 'test-token', fetchImpl: emptyFetch, complete, now: () => now.toISOString(), pause: async () => {}});
+ const emptyLookup = emptyTurn.activity.steps.find(step => step.kind === 'availability').request.lookup;
+ assert.equal(emptyLookup.outcomeText, 'GHL returned no slots.');
+ assert.equal(emptyTurn.availability.kind, 'empty');
+ assert.equal(emptyTurn.writes.length, 0);
 });

@@ -72,12 +72,13 @@ test('notice, four-week, latest-start and buffer boundaries reject the near side
  const buffers = [[SERVICES.tint, 60], [SERVICES.tintSpecial, 30], [SERVICES.detailing, 30], [SERVICES.ceramic, 30], [SERVICES.ecu, 30], [SERVICES.ppf, 90], [SERVICES.vinyl, 60], [SERVICES.custom, 0]];
  for (const [service, buffer] of buffers) {
   assert.equal(service.buffer, buffer);
+  const purpose = service.key === 'ppf' || service.key === 'vinyl' ? 'drop_off' : service.purpose;
   const startAt = at(2026, 12, 16, 9, 0);
   const endAt = new Date(startAt.getTime() + 30 * 60000);
-  const taken = event(service, startAt, endAt);
+  const taken = event(service, startAt, endAt, service.key === 'ppf' ? 'consultation' : '');
   const clear = new Date(endAt.getTime() + buffer * 60000);
-  if (buffer) assert.equal(slotAllowed({service, purpose: service.purpose, start: new Date(clear.getTime() - 30 * 60000), now, events: [taken]}).reason, 'conflict');
-  assert.equal(slotAllowed({service, purpose: service.purpose, start: clear, now, events: [taken]}).ok, true);
+  if (buffer) assert.equal(slotAllowed({service, purpose, start: new Date(clear.getTime() - 30 * 60000), now, events: [taken]}).reason, 'conflict');
+  assert.equal(slotAllowed({service, purpose, start: clear, now, events: [taken]}).ok, true);
  }
 });
 
@@ -89,17 +90,21 @@ test('tint calendars share capacity and other services may overlap', () => {
  assert.equal(slotAllowed({service: SERVICES.tint, purpose: 'drop_off', start: at(2026, 12, 10, 10, 0), now, events: [coating]}).ok, true);
 });
 
-test('PPF keeps a 12 hour reservation and consultations do not use the daily drop-off', () => {
+test('PPF keeps a 12 hour drop-off and a consultation uses the custom calendar length', () => {
  const start = at(2026, 12, 10, 9, 0);
  const decision = slotAllowed({service: SERVICES.ppf, purpose: 'consultation', start, now, events: []});
  assert.equal(decision.ok, true);
- assert.equal(decision.end.getTime() - start.getTime(), 12 * 60 * 60 * 1000);
+ assert.equal(decision.end.getTime() - start.getTime(), 45 * 60 * 1000);
+ const installStart = at(2026, 12, 11, 9, 0);
+ const install = slotAllowed({service: SERVICES.ppf, purpose: 'drop_off', start: installStart, now, events: []});
+ assert.equal(install.ok, true);
+ assert.equal(install.end.getTime() - installStart.getTime(), 12 * 60 * 60 * 1000);
  const drop = event(SERVICES.ppf, at(2026, 12, 11, 9, 0), at(2026, 12, 11, 9, 30), 'drop_off');
  assert.equal(slotAllowed({service: SERVICES.ppf, purpose: 'drop_off', start: at(2026, 12, 11, 16, 0), now, events: [drop]}).reason, 'ppf daily drop-off');
  const consult = event(SERVICES.ppf, at(2026, 12, 12, 9, 0), at(2026, 12, 12, 9, 30), 'consultation');
  assert.equal(slotAllowed({service: SERVICES.ppf, purpose: 'drop_off', start: at(2026, 12, 12, 16, 0), now, events: [consult]}).ok, true);
  const flags = creationFlags({service: SERVICES.ppf, purpose: 'consultation', start, now});
- assert.equal(flags.ignoreFreeSlotValidation, true);
+ assert.equal(flags.ignoreFreeSlotValidation, false);
  assert.equal(flags.ignoreDateRange, true);
  assert.equal(creationFlags({service: SERVICES.ppf, purpose: 'drop_off', start, now}).ignoreDateRange, false);
  assert.equal(creationFlags({service: SERVICES.ppf, purpose: 'drop_off', start, now}).ignoreFreeSlotValidation, true);
@@ -214,8 +219,12 @@ test('duplicate, timeout and uncertain appointment writes do not invent a second
  const ppfApi = async (path, method, payload) => {if (method === 'POST') {ppfBody = payload; return {id: 'ppf-1'};} return {events: []};};
  const ppf = await commitBooking({api: ppfApi, store: store(), request: {serviceKey: 'ppf', purpose: 'consultation', start: ppfStart.toISOString(), end: ppfStart.toISOString(), leadId: 'lead-test', contactId: 'owned-test', events: []}, now});
  assert.equal(ppf.appointmentId, 'ppf-1');
- assert.equal(Date.parse(ppf.end) - Date.parse(ppf.start), 12 * 60 * 60 * 1000);
- assert.equal(ppfBody.ignoreFreeSlotValidation, true);
+ assert.equal(ppf.calendarId, SERVICES.custom.calendarId);
+ assert.equal(Date.parse(ppf.end) - Date.parse(ppf.start), 45 * 60 * 1000);
+ assert.equal(ppfBody.calendarId, SERVICES.custom.calendarId);
+ assert.equal(ppfBody.title, 'PPF');
+ assert.equal(ppfBody.description, 'luxPurpose=consultation');
+ assert.equal(ppfBody.ignoreFreeSlotValidation, false);
  assert.equal(ppfBody.toNotify, false);
  const short = event(SERVICES.ppf, at(2026, 12, 12, 9, 0), at(2026, 12, 12, 9, 30), 'drop_off');
  let dropPosts = 0;

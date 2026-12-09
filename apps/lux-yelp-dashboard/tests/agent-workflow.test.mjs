@@ -64,7 +64,7 @@ function mockScheduleReply(messages){
 const pricing='Approved retail source. '.repeat(8)+'Roof panel wrap is $400.';
 const candidate={action:'reply',reply:'A gloss-black roof wrap is typically about $400.',handoff:false,handoffReason:'',understood:{vehicle:'Civic',request:'roof wrap',scope:'roof',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'roof wrap'}]};
 const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUMER',text:'Gloss black roof wrap for a Civic?'};
- function setup({draft=candidate,audit=true,mode='test',complete,produce,now}={}){
+ function setup({draft=candidate,audit=true,mode='test',complete,produce,now,onActivity}={}){
  const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[],apiLog=[],prompts=[];let calls=0;
  const control={misses:0,replace:null};
  const api=async(path,method='GET',body)=>{
@@ -97,7 +97,7 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
  };
  const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async listIncoming(lead){return [...values.entries()].filter(([k,v])=>String(k).startsWith('incoming:')&&v?.leadId===lead).map(([,v])=>structuredClone(v));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async completeDraft(k,v){const current=values.get(k);if(!current||current.phase!=='preparing')return false;values.set(k,structuredClone(v));return true;},async attention(lead){return queue.get(lead);},async saveAttention(lead,item){queue.set(lead,structuredClone(item));},async insertAttention(lead,item){if(!queue.has(lead))queue.set(lead,structuredClone(item));},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
- const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async messages=>{calls++;const system=String(messages?.[0]?.content||'');prompts.push(system+'\n'+(messages.at(-1)?.content||''));if(system.includes('LUX_INTERPRET_V1')){if(control.interpret)return await control.interpret(messages);return JSON.stringify(mockInterpret(messages));}if(system.includes('LUX_SCHEDULE_REPLY_V1')){if(control.replyModel)return await control.replyModel(messages);return JSON.stringify(mockScheduleReply(messages));}return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{})});
+ const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async messages=>{calls++;const system=String(messages?.[0]?.content||'');prompts.push(system+'\n'+(messages.at(-1)?.content||''));if(system.includes('LUX_INTERPRET_V1')){if(control.interpret)return await control.interpret(messages);return JSON.stringify(mockInterpret(messages));}if(system.includes('LUX_SCHEDULE_REPLY_V1')){if(control.replyModel)return await control.replyModel(messages);return JSON.stringify(mockScheduleReply(messages));}return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{}),...(onActivity?{onActivity}:{})});
  return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control,prompts};
 }
 test('exact candidate -> single authorization -> confirmed receipt; retries never send twice',async()=>{
@@ -742,8 +742,9 @@ test('the RAV4 conversation collects the vinyl consultation and then reads avail
  assert.match(reply,/consultation/);
  assert.match(reply,/Should I book that/);
  assert.doesNotMatch(reply,/person at the shop will check the calendar/i);
- assert.ok(x.apiLog.some(call=>call.path==='/calendars/waPlu1khCOL0Slmsgx4R'));
- assert.ok(x.apiLog.some(call=>call.path.startsWith('/calendars/schedules/search')&&call.path.includes('waPlu1khCOL0Slmsgx4R')));
+ assert.ok(x.apiLog.some(call=>call.path==='/calendars/'+SERVICES.custom.calendarId));
+ assert.ok(x.apiLog.some(call=>call.path.startsWith('/calendars/schedules/search')&&call.path.includes(SERVICES.custom.calendarId)));
+ assert.equal(x.apiLog.some(call=>String(call.path).includes(SERVICES.vinyl.calendarId)),false);
  assert.equal(x.apiLog.some(call=>call.method==='POST'&&String(call.path).includes('/appointments')),false);
  assert.equal(x.control.posts||0,0);
 });
@@ -861,4 +862,78 @@ test('yes after one offered time books that slot instead of denying the appointm
  assert.doesNotMatch(reply,/don't have that appointment confirmed/);
  assert.equal(x.control.posts,1);
  assert.equal(x.control.appointments[0].calendarId,SERVICES.tint.calendarId);
+});
+test('vinyl and PPF consultations use Custom Consultation, and direct tint keeps its calendar',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const activity=[];
+ const x=setup({mode:'production',now:()=>clock,onActivity:record=>activity.push(record)});
+ const blockedStart='2026-12-10T14:00:00.000Z';
+ const blockedEnd='2026-12-10T14:45:00.000Z';
+ x.control.freeSlots={'2026-12-10':{slots:['2026-12-10T14:00:00.000Z','2026-12-10T16:00:00.000Z']}};
+ x.control.events=[
+  {id:'install-1',calendarId:SERVICES.vinyl.calendarId,startTime:'2026-12-10T14:00:00.000Z',endTime:'2026-12-10T18:00:00.000Z',appointmentStatus:'confirmed',contactId:'other-customer',description:'luxPurpose=drop_off pat@example.com'},
+  {id:'consult-1',calendarId:SERVICES.custom.calendarId,startTime:blockedStart,endTime:blockedEnd,appointmentStatus:'confirmed',contactId:'other-customer',title:'Pat Customer',description:'luxPurpose=consultation pat@example.com'},
+ ];
+ x.control.interpret=async messages=>{
+  const latest=JSON.parse(messages.at(-1).content).conversation.filter(message=>message.role==='user').at(-1).content;
+  if(/book the 11:00/i.test(latest))return JSON.stringify({scheduling:true,availability:{intent:'book',service:'vinyl',purpose:'consultation'},service:{key:'vinyl',evidence:'vinyl wrap'},selection:{accept:true,time:'11:00',evidence:'11:00'},phone:{value:'703-555-0148',whose:'customer',evidence:'703-555-0148'},email:{value:'wrap.visit@example.com',whose:'customer',evidence:'wrap.visit@example.com'}});
+  if(/tomorrow/i.test(latest)&&/vinyl/i.test(latest))return JSON.stringify({availability:{intent:'browse',service:'vinyl',purpose:'consultation',windows:[{date:'2026-12-10'}]}});
+  if(/tomorrow/i.test(latest)&&/tint/i.test(latest))return JSON.stringify({availability:{intent:'browse',service:'tint',windows:[{date:'2026-12-10'}]}});
+  return JSON.stringify(mockInterpret(messages));
+ };
+ x.control.replyModel=async messages=>{
+  const booking=JSON.parse(messages.at(-1).content).toolResult;
+  assert.equal(booking.availability?.lookup,undefined);
+  if(booking.appointmentId)return JSON.stringify({reply:`You're booked for a ${booking.service} ${booking.purpose} as appointment ${booking.appointmentId}. That's the consultation time, not a promise the work will be finished that day.`});
+  if(booking.type==='availability')return JSON.stringify({reply:`These times are open: ${booking.offers.map(offer=>offer.label).join('; ')}.`});
+  return JSON.stringify(mockScheduleReply(messages));
+ };
+ const asked=await x.w.prepare({...event,leadId:'consultlead1',eventId:'vinyl-browse',text:'What is open tomorrow for a vinyl wrap consultation?'});
+ const askedReply=JSON.parse(asked.plan_json).reply;
+ assert.match(askedReply,/11:00 AM/);
+ assert.doesNotMatch(askedReply,/9:00 AM/);
+ assert.equal(x.apiLog.some(call=>String(call.path).includes(SERVICES.vinyl.calendarId)||String(call.path).includes(SERVICES.ppf.calendarId)),false);
+ assert.ok(x.apiLog.some(call=>String(call.path).includes('/free-slots')&&String(call.path).includes(SERVICES.custom.calendarId)));
+ const lookup=activity.at(-1).steps.find(step=>step.kind==='availability').request.lookup;
+ assert.equal(lookup.request.service,'vinyl');
+ assert.equal(lookup.request.serviceName,'vinyl wrap');
+ assert.equal(lookup.request.purpose,'consultation');
+ assert.equal(lookup.request.calendarId,SERVICES.custom.calendarId);
+ assert.equal(lookup.rules.durationMinutes,45);
+ assert.equal(lookup.rules.bufferMinutes,0);
+ assert.equal(lookup.rules.notice,'none');
+ assert.equal(lookup.rules.horizon,'28 days');
+ assert.equal(lookup.ghlCount,2);
+ assert.equal(lookup.outcome,'openings');
+ assert.equal(lookup.rejected.some(item=>item.reason==='conflict'&&item.appointment.id==='consult-1'&&item.appointment.start===blockedStart&&item.appointment.end===blockedEnd),true);
+ assert.equal(JSON.stringify(lookup).includes('pat@example.com')||JSON.stringify(lookup).includes('other-customer'),false);
+ assert.match(lookup.passed.map(item=>item.label).join(' '),/11:00 AM/);
+ const booked=await x.w.prepare({...event,leadId:'consultlead1',eventId:'vinyl-book',text:'Book the 11:00 vinyl wrap. My number is 703-555-0148 and my email is wrap.visit@example.com.'});
+ assert.match(JSON.parse(booked.plan_json).reply,/vinyl wrap/);
+ assert.match(JSON.parse(booked.plan_json).reply,/consultation/);
+ assert.equal(x.control.posts,1);
+ assert.equal(x.control.appointments[0].calendarId,SERVICES.custom.calendarId);
+ assert.equal(x.control.appointments[0].title,'vinyl wrap');
+ assert.equal(x.control.appointments[0].description,'luxPurpose=consultation');
+ assert.equal(Date.parse(x.control.appointments[0].endTime)-Date.parse(x.control.appointments[0].startTime),45*60*1000);
+ const ppf=setup({mode:'production',now:()=>clock});
+ ppf.control.freeSlots={'2026-12-10':{slots:['2026-12-10T14:00:00.000Z']}};
+ ppf.control.events=[{id:'ppf-install',calendarId:SERVICES.ppf.calendarId,startTime:'2026-12-10T14:00:00.000Z',endTime:'2026-12-11T02:00:00.000Z',appointmentStatus:'confirmed',description:'luxPurpose=drop_off'}];
+ ppf.control.interpret=async()=>JSON.stringify({availability:{intent:'browse',service:'ppf',purpose:'consultation',windows:[{date:'2026-12-10'}]}});
+ const ppfReply=JSON.parse((await ppf.w.prepare({...event,leadId:'ppfconsult01',eventId:'ppf-browse',text:'What is open tomorrow for PPF?'})).plan_json).reply;
+ assert.match(ppfReply,/9:00 AM/);
+ assert.equal(ppf.apiLog.some(call=>String(call.path).includes(SERVICES.ppf.calendarId)),false);
+ assert.ok(ppf.apiLog.some(call=>String(call.path).includes(SERVICES.custom.calendarId)));
+ ppf.control.scheduleRules=[{type:'date',date:'2026-12-12',intervals:[]}];
+ ppf.control.interpret=async()=>JSON.stringify({scheduling:true,service:{key:'ppf',evidence:'PPF'},preference:{date:'2026-12-12',time:'10:00',evidence:'Saturday at 10'},phone:{value:'703-555-0148',whose:'customer',evidence:'703-555-0148'},email:{value:'wrap.visit@example.com',whose:'customer',evidence:'wrap.visit@example.com'}});
+ const closed=await ppf.w.prepare({...event,leadId:'ppfconsult01',eventId:'ppf-closed',text:'PPF consultation Saturday at 10. My number is 703-555-0148 and my email is wrap.visit@example.com.'});
+ assert.equal(ppf.control.posts||0,0);
+ assert.doesNotMatch(JSON.parse(closed.plan_json).reply,/You're booked/);
+ assert.equal(ppf.apiLog.filter(call=>String(call.path).includes('/calendars/')&&!String(call.path).includes(SERVICES.custom.calendarId)).length,0);
+ const tint=setup({mode:'production',now:()=>clock});
+ tint.control.freeSlots={'2026-12-10':{slots:['2026-12-10T14:00:00.000Z']}};
+ tint.control.interpret=async()=>JSON.stringify({availability:{intent:'browse',service:'tint',windows:[{date:'2026-12-10'}]}});
+ await tint.w.prepare({...event,leadId:'tintlead0001',eventId:'tint-browse',text:'What is open tomorrow for window tint?'});
+ assert.ok(tint.apiLog.some(call=>String(call.path).includes('/free-slots')&&String(call.path).includes(SERVICES.tint.calendarId)));
+ assert.equal(tint.apiLog.some(call=>String(call.path).includes(SERVICES.custom.calendarId)),false);
 });
