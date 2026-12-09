@@ -42,9 +42,21 @@ async function serveStoredPhoto(req:Request){
  const expected=typeof saved.token==='string'?saved.token:'';
  if(expected.length!==token.length)return new Response('Not found',{status:404});
  let mismatch=0;for(let i=0;i<token.length;i++)mismatch|=token.charCodeAt(i)^expected.charCodeAt(i);
- if(mismatch||typeof saved.data!=='string'||saved.data.length>2000000)return new Response('Not found',{status:404});
+ let data=typeof saved.data==='string'?saved.data:'';
+ const parts=Number(saved.parts)||0;
+ if(!data&&parts>0&&parts<=40){
+  const chunks=[];
+  for(let i=0;i<parts;i++){
+   const part=await db().prepare('SELECT value FROM cache WHERE key=?').bind('customer-photo:'+id+':'+i).first<{value:string}>();
+   let piece:any;try{piece=JSON.parse(part?.value||'')}catch{return new Response('Not found',{status:404})}
+   if(typeof piece.data!=='string')return new Response('Not found',{status:404});
+   chunks.push(piece.data);
+  }
+  data=chunks.join('');
+ }
+ if(mismatch||!data||data.length>2000000)return new Response('Not found',{status:404});
  const type=saved.type==='image/png'?'image/png':saved.type==='image/webp'?'image/webp':'image/jpeg';
- const binary=atob(saved.data),bytes=new Uint8Array(binary.length);
+ const binary=atob(data),bytes=new Uint8Array(binary.length);
  for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
  return new Response(bytes,{headers:{'Content-Type':type,'Cache-Control':'private, max-age=86400','X-Content-Type-Options':'nosniff'}});
 }
