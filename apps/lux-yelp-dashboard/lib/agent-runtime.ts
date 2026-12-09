@@ -38,10 +38,11 @@ export async function agentRuntime(req:Request){
   async listIncoming(lead:string){const rows=await db.prepare("SELECT value FROM cache WHERE key LIKE ?").bind('agent-incoming:'+lead+':%').all<{value:string}>();return rows.results.map(r=>JSON.parse(r.value)).filter(e=>e.leadId===lead);},
   async unhandledIncoming(lead:string,event:string,processed:string[]){const events=await store.listIncoming(lead);const current=events.find(e=>e.eventId===event)||{eventId:event};return events.filter(e=>e.eventId!==event&&!processed.includes(e.eventId)&&isNewerThan(e,current));},
   async insertAttention(lead:string,item:any){await db.prepare('INSERT INTO attention_queue(id,value,revision) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING').bind('yelp:'+lead,JSON.stringify(item),String(item.revision||1)).run();},
-  async acquire(key:string,owner:string){const r=await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind(key,JSON.stringify({owner,created:new Date().toISOString()})).run();return r.meta.changes===1;},
+  async acquire(key:string,owner:string){const r=await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').bind(key,JSON.stringify({owner,created:new Date().toISOString()})).run();return r.meta.changes>0;},
   async release(key:string,owner:string){await db.prepare("DELETE FROM cache WHERE key=? AND json_extract(value,'$.owner')=?").bind(key,owner).run();},
-  async transition(key:string,from:string,to:string){const r=await db.prepare("UPDATE cache SET value=json_set(value,'$.phase',?) WHERE key=? AND json_extract(value,'$.phase')=?").bind(to,key,from).run();return r.meta.changes===1;},
-  async completeDraft(key:string,job:any){const r=await db.prepare("UPDATE cache SET value=? WHERE key=? AND json_extract(value,'$.phase')='preparing'").bind(JSON.stringify(job),key).run();return r.meta.changes===1;},
+  // Cache rows with a lead id also update the inbox clock, so a successful conditional write reports more than one change.
+  async transition(key:string,from:string,to:string){const r=await db.prepare("UPDATE cache SET value=json_set(value,'$.phase',?) WHERE key=? AND json_extract(value,'$.phase')=?").bind(to,key,from).run();return r.meta.changes>0;},
+  async completeDraft(key:string,job:any){const r=await db.prepare("UPDATE cache SET value=? WHERE key=? AND json_extract(value,'$.phase')='preparing'").bind(JSON.stringify(job),key).run();return r.meta.changes>0;},
   async saveAttention(lead:string,item:any){await db.prepare('UPDATE attention_queue SET value=?,revision=? WHERE id=? AND CAST(revision AS INTEGER)=?').bind(JSON.stringify(item),String(item.revision),'yelp:'+lead,Number(item.revision)-1).run();},
   async attention(lead:string){const r=await db.prepare('SELECT value FROM attention_queue WHERE id=?').bind('yelp:'+lead).first<{value:string}>();return r?JSON.parse(r.value):null;},
   async resolvePassiveNotice(lead:string,eventId:string){
