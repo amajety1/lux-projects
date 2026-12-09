@@ -208,3 +208,81 @@ test('the activity panel separates an empty GHL response, backend rejections, an
   assert.doesNotMatch(shown, /no availability/i);
  }
 });
+
+test('the copy icon copies the loaded agent log and does not open the panel', async () => {
+ const inbox = fs.readFileSync(new URL('../lib/inbox.html', import.meta.url), 'utf8');
+ assert.equal(inbox.split('class="copy-activity"').length - 1, 1);
+ assert.match(inbox, /<span class="activity-label">Agent activity <button type="button" class="copy-activity"/);
+ const start = inbox.indexOf('function activityLine');
+ const source = inbox.slice(start, inbox.indexOf("window.addEventListener('beforeunload'"));
+ const copied = [];
+ const listeners = {};
+ function classes() {
+  const values = new Set();
+  return {add: value => values.add(value), remove: value => values.delete(value), contains: value => values.has(value)};
+ }
+ function element(tag) {
+  const node = {
+   tag, className: '', textContent: '', children: [], dataset: {}, classList: classes(), disabled: false, title: '', parentElement: null, open: false,
+   setAttribute(key, value) { this[key] = value; },
+   append(...kids) { for (const kid of kids) { kid.parentElement = this; this.children.push(kid); } },
+   replaceChildren(...kids) { this.children = []; this.textContent = ''; this.append(...kids); },
+   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
+   querySelectorAll(selector) {
+    const found = [];
+    const walk = current => {
+     const names = String(current.className || '').split(/\s+/);
+     if (selector === 'p' && current.tag === 'p') found.push(current);
+     if (selector.startsWith('.') && names.includes(selector.slice(1))) found.push(current);
+     for (const kid of current.children || []) walk(kid);
+    };
+    for (const kid of this.children || []) walk(kid);
+    return found;
+   },
+   closest(selector) {
+    let current = this;
+    while (current) {
+     const names = String(current.className || '').split(/\s+/);
+     if (selector.startsWith('.') && names.includes(selector.slice(1))) return current;
+     current = current.parentElement;
+    }
+    return null;
+   },
+  };
+  return node;
+ }
+ const document = {createElement: element, addEventListener(type, fn) { listeners[type] = fn; }};
+ const activity = {id: 'act1', at: '2026-12-10T15:00:00.000Z', understood: {intent: 'schedule', service: 'tint', phonePresent: false, emailPresent: false}, steps: [{kind: 'availability', name: 'Availability', outcome: 'read', transport: 'live', result: 'GHL returned no slots.', request: {lookup: {outcomeText: 'GHL returned no slots.', request: {serviceName: 'window tint', purpose: 'drop-off', calendarName: 'window tint', calendarId: 'KRLkzmUTThE1vuwKljhB'}, rules: {}, ghlCount: 0, ghlSlots: [], rejectedCount: 0, rejected: [], passedCount: 0, passed: []}}}], reply: {source: 'model'}};
+ let fetches = 0;
+ const fetch = async url => { fetches += 1; assert.match(String(url), /\/api\/agent-activity\?lead=lead1&event=reply%3A1/); return {ok: true, json: async () => activity}; };
+ const navigator = {clipboard: {writeText: async text => { copied.push(text); }}};
+ const api = new Function('document', 'navigator', 'fetch', 'setTimeout', `${source}\nreturn {copyActivityLog};`)(document, navigator, fetch, () => {});
+ const details = element('details');
+ details.className = 'agent-activity';
+ details.dataset = {lead: 'lead1', event: 'reply:1'};
+ const summary = element('summary');
+ const button = element('button');
+ button.className = 'copy-activity';
+ button.title = 'Copy agent activity';
+ const body = element('div');
+ body.className = 'activity-body';
+ body.textContent = 'Open to load this turn.';
+ summary.append(button);
+ details.append(summary, body);
+ const event = {target: button, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }};
+ listeners.click(event);
+ await api.copyActivityLog(button);
+ assert.equal(event.prevented, true);
+ assert.equal(event.stopped, true);
+ assert.equal(details.open, false);
+ assert.equal(fetches, 1);
+ assert.match(copied[0], /Turn act1/);
+ assert.match(copied[0], /GHL returned no slots/);
+ assert.match(copied[0], /Requested: window tint · drop-off/);
+ assert.doesNotMatch(copied.join('\n'), /Open to load this turn/);
+ assert.equal(button.classList.contains('copied'), true);
+ const again = copied.length;
+ await api.copyActivityLog(button);
+ assert.equal(fetches, 1);
+ assert.equal(copied.length, again + 1);
+});
