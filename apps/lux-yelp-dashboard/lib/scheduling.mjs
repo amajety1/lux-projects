@@ -418,7 +418,7 @@ export function bookingResult(visit, result) {
  const notification = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
  if (result.status === 'created' && result.appointmentId) {
   const appointment = {id: result.appointmentId, calendarId: result.calendarId || visitCalendar(service, purpose).calendarId, service: service.name, purpose, start: result.start, end: result.end, timezone: ZONE, leadId: result.leadId || '', contactId: result.contactId || ''};
-  const reply = `You're booked for a ${service.name} ${kindLabel(purpose)} on ${formatWhen(result.start)}. That's the ${kindLabel(purpose)} time, not a promise the work will be finished that day.`;
+  const reply = `You're booked for a ${service.name} ${kindLabel(purpose)} on ${formatWhen(result.start)}.`;
   return {reply, handoff: false, nextActor: 'lux', handoffReason: '', memory: visit.memory, schedule: {needed: false, booked: true, missing: [], declined: visit.schedule?.declined || {phone: false, email: false}, detail: `${reply} Appointment ${result.appointmentId}.`, phase: 'booked', appointment, notification, at: result.start}, commit: null};
  }
  if (result.status === 'uncertain') {

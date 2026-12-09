@@ -100,6 +100,8 @@ test('a reply cannot claim a booking or a notification without the tool result',
  assert.match(replyGuard("You're booked for Saturday.", {}), /appointment id/);
  assert.equal(replyGuard("You're booked for Saturday.", {appointmentId: 'appt-1'}), '');
  assert.match(replyGuard('I sent you a confirmation text.', {appointmentId: 'appt-1'}), /text or email/);
+ assert.match(replyGuard("You're booked for a consultation on Saturday, Dec 12 at 2:30 PM. This Yelp chat is your confirmation.", {appointmentId: 'appt-1'}), /Yelp chat is the confirmation/);
+ assert.equal(replyGuard("You're booked for a consultation on Saturday, Dec 12 at 2:30 PM.", {appointmentId: 'appt-1'}), '');
  const openings = {kind: 'openings', openings: [{minutes: 9 * 60, label: 'Thursday, December 10 at 9:00 AM'}]};
  assert.equal(replyGuard('Thursday, December 10 at 9:00 AM is open.', {availability: openings}), '');
  assert.match(replyGuard('What time would you like?', {availability: openings}), /returned openings/);

@@ -37,7 +37,7 @@ function mockScheduleReply(messages){
  const booking=body.toolResult||{};
  const price=body.priceDraft||booking.priceDraft||'';
  const withPrice=text=>[price,text].filter(Boolean).join('\n\n');
- if(booking.appointmentId)return {reply:withPrice(`You're booked for a ${booking.service||'visit'} ${booking.purpose||'appointment'} as appointment ${booking.appointmentId}. That's the ${booking.purpose||'reserved'} time, not a promise the work will be finished that day.`)};
+ if(booking.appointmentId)return {reply:withPrice(`You're booked for a ${booking.service||'visit'} ${booking.purpose||'appointment'}.`)};
  if(booking.type==='contact-conflict')return {reply:"That phone and email are on two different customer records, so I didn't combine them. Which record should I use for this visit?"};
  if(booking.diagnostic?.kind==='ambiguous-information'&&booking.type==='need-contact')return {reply:'I want to make sure I save the right contact. Whose number is that?'};
  if(booking.type==='need-service')return {reply:'Which service should I schedule: window tint, ceramic coating, detailing, ECU tuning, PPF, or vinyl?'};
@@ -443,7 +443,7 @@ test('a chosen tint time is booked once, and a duplicate event does not create a
  const booked=await x.w.prepare({...event,eventId:'tint-yes',text:'Yes, book that.'});
  const reply=JSON.parse(booked.plan_json).reply;
  assert.match(reply,/You're booked/);
- assert.match(reply,/not a promise the work will be finished/);
+ assert.doesNotMatch(reply,/not a promise the work will be finished|Yelp chat is your confirmation|this chat is the confirmation/i);
  assert.doesNotMatch(reply,/email or text|text message|confirmation email/i);
  assert.equal(x.control.posts,1);
  assert.equal(x.control.appointments[0].toNotify,false);
@@ -850,7 +850,7 @@ test('yes after one offered time books that slot instead of denying the appointm
  };
  x.control.replyModel=async messages=>{
   const booking=JSON.parse(messages.at(-1).content).toolResult;
-  if(booking.appointmentId)return JSON.stringify({reply:`You're booked as appointment ${booking.appointmentId}. That's the drop-off time, not a promise the work will be finished that day.`});
+  if(booking.appointmentId)return JSON.stringify({reply:`You're booked for Saturday at 10. Appointment ${booking.appointmentId}.`});
   return JSON.stringify({reply:"I don't have that appointment confirmed."});
  };
  const offer=await x.w.prepare({...event,eventId:'offer-tint',text:'I need window tint on Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
@@ -858,7 +858,8 @@ test('yes after one offered time books that slot instead of denying the appointm
  assert.equal(x.control.posts||0,0);
  const booked=await x.w.prepare({...event,eventId:'book-tint',text:'yes book it'});
  const reply=JSON.parse(booked.plan_json).reply;
- assert.match(reply,/You're booked as appointment appt-/);
+ assert.match(reply,/You're booked for Saturday at 10/);
+ assert.match(reply,/Appointment appt-/);
  assert.doesNotMatch(reply,/don't have that appointment confirmed/);
  assert.equal(x.control.posts,1);
  assert.equal(x.control.appointments[0].calendarId,SERVICES.tint.calendarId);
@@ -884,7 +885,7 @@ test('vinyl and PPF consultations use Custom Consultation, and direct tint keeps
  x.control.replyModel=async messages=>{
   const booking=JSON.parse(messages.at(-1).content).toolResult;
   assert.equal(booking.availability?.lookup,undefined);
-  if(booking.appointmentId)return JSON.stringify({reply:`You're booked for a ${booking.service} ${booking.purpose} as appointment ${booking.appointmentId}. That's the consultation time, not a promise the work will be finished that day.`});
+  if(booking.appointmentId)return JSON.stringify({reply:`You're booked for a ${booking.service} ${booking.purpose}.`});
   if(booking.type==='availability')return JSON.stringify({reply:`These times are open: ${booking.offers.map(offer=>offer.label).join('; ')}.`});
   return JSON.stringify(mockScheduleReply(messages));
  };

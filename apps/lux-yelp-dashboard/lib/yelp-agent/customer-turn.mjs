@@ -46,7 +46,7 @@ async function readReply(complete, messages) {
  return reply;
 }
 function continuation(action, extra) {
- if (extra.appointmentId) return `You're booked for ${extra.when || 'that time'}. This chat is the confirmation (${extra.appointmentId}). That's the ${extra.purpose || 'appointment'} time, not a promise the work is done that day.`;
+ if (extra.appointmentId) return extra.purpose ? `You're booked for a ${extra.purpose} on ${extra.when || 'that time'}.` : `You're booked for ${extra.when || 'that time'}.`;
  if (action.type === 'need-time' && action.expired) return `That day has already passed. What day works for the ${action.purposeLabel || 'visit'}?`;
  if (action.type === 'need-time') return `What day works for the ${action.purposeLabel || 'visit'}?`;
  if (action.type === 'need-contact') {

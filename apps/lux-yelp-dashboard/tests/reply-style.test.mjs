@@ -19,6 +19,8 @@ test('the schedule prompt answers the latest message in the shop voice', () => {
  assert.match(prompt, /Do not restate them/);
  assert.match(prompt, /unless appointmentId is present/);
  assert.match(prompt, /no appointment was booked/i);
+ assert.match(prompt, /You're booked for a consultation Saturday at 2:30/);
+ assert.match(prompt, /Do not say this Yelp chat is the confirmation/);
 });
 
 test('a later price reply does not recap, and it uses we', () => {
@@ -51,8 +53,8 @@ test('the Wednesday conversation adds the new fact and does not recap the quote'
  assert.match(chosen, /2:00 PM is open/);
  assert.match(chosen, /Want us to book it/);
  assert.match(failed, /No appointment has been booked/);
- assert.match(booked, /simappt0123456789abcdef/);
- assert.match(booked, /Wednesday, December 9 at 2:00 PM/);
+ assert.match(booked, /You're booked for a drop-off on Wednesday, December 9 at 2:00 PM/);
+ assert.doesNotMatch(booked, /this chat is the confirmation|Yelp chat|simappt|not a promise/i);
  assert.doesNotMatch(booked, /booked for a window tint|PUREMAX|\$/);
 });
 

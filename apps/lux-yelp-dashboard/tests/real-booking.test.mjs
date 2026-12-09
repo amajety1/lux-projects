@@ -24,7 +24,7 @@ function complete(messages) {
  }
  if (system.includes('LUX_SCHEDULE_REPLY_V1')) {
   const booking = JSON.parse(last).toolResult || {};
-  if (booking.appointmentId) return JSON.stringify({reply: `You're booked. This chat is the confirmation (${booking.appointmentId}).`});
+  if (booking.appointmentId) return JSON.stringify({reply: `You're booked for that time. Appointment ${booking.appointmentId}.`});
   if (booking.type === 'offer') return JSON.stringify({reply: `${booking.offers?.[0]?.label || 'That time'} is open. Want us to book it?`});
   return JSON.stringify({reply: booking.diagnostic?.summary || 'What day works for the drop-off?'});
  }

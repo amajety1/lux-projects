@@ -75,7 +75,7 @@ async function turn(verified, text, kind, remote, activity) {
    const system = String(messages[0]?.content || '');
    if (system.includes('LUX_INTERPRET_V1')) return JSON.stringify(interpret(kind));
    const tool = JSON.parse(messages.at(-1).content).toolResult || {};
-   if (tool.appointmentId) return JSON.stringify({reply: `You're booked for Saturday at 2:30. This chat is the confirmation (${tool.appointmentId}).`});
+   if (tool.appointmentId) return JSON.stringify({reply: `You're booked for Saturday at 2:30. Appointment ${tool.appointmentId}.`});
    if (tool.type === 'offer' && tool.exact) return JSON.stringify({reply: `${tool.offers[0].label} is open. Want us to book it?`});
    if (tool.type === 'offer') return JSON.stringify({reply: `That one's taken. We can do ${tool.offers.map(item => item.label).join('; ')}.`});
    if (tool.type === 'calendar-unavailable' || tool.type === 'failed') return JSON.stringify({reply: 'We could not read the calendar, so that drop-off was not booked.'});

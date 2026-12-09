@@ -166,7 +166,8 @@ test('a chosen open time is booked only after an appointment id, and a failure i
  assert.equal(booked.schedule.appointment.id, 'appt-1');
  assert.equal(booked.schedule.appointment.purpose, 'drop_off');
  assert.equal(booked.schedule.notification.ghlAutomations, false);
- assert.match(booked.reply, /not a promise the work will be finished/);
+ assert.match(booked.reply, /You're booked for a window tint drop-off/);
+ assert.doesNotMatch(booked.reply, /not a promise|Yelp chat|this chat is the confirmation/i);
  const failed = bookingResult(choice, {status: 'failed', error: 'GHL returned 403. The server token needs calendars/events.write.'});
  assert.equal(failed.schedule.booked, false);
  assert.match(failed.schedule.detail, /403/);
