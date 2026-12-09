@@ -17,11 +17,23 @@ test('phone and email on different people, or several matches, are a conflict', 
  assert.equal(resolveContactMatch({phoneHits: [{id: 'a'}, {id: 'b'}], emailHits: []}).action, 'conflict');
 });
 
-test('an empty conversation contact can adopt the matched person, and a filled one cannot', () => {
+test('an empty conversation contact can adopt the matched person, and a filled one stays mapped', () => {
  const matched = [{id: 'real'}];
  assert.equal(linkDecision({tagged: [{id: 'shell'}], phoneHits: matched, emailHits: [], placeholder: true}).action, 'adopt');
  const kept = linkDecision({tagged: [{id: 'shell'}], phoneHits: matched, emailHits: [], placeholder: false});
- assert.equal(kept.action, 'conflict');
+ assert.equal(kept.action, 'keep');
  assert.equal(kept.contactId, 'shell');
+ assert.equal(kept.withheld.phone, true);
+ assert.equal(kept.noted.otherId, 'real');
  assert.equal(linkDecision({tagged: [], phoneHits: matched, emailHits: matched}).action, 'reuse');
+});
+
+test('a mapped lead keeps its contact when the phone and email are on two other people', () => {
+ const decision = linkDecision({tagged: [{id: 'mapped'}], phoneHits: [{id: 'phone-person'}], emailHits: [{id: 'email-person'}], placeholder: false});
+ assert.equal(decision.action, 'keep');
+ assert.equal(decision.contactId, 'mapped');
+ assert.equal(decision.withheld.phone, true);
+ assert.equal(decision.withheld.email, true);
+ assert.equal(decision.noted.phoneContactId, 'phone-person');
+ assert.equal(decision.noted.emailContactId, 'email-person');
 });

@@ -80,8 +80,29 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
   c.tags=[...(c.tags||[]),...missing];
   return c;
  }
+ function duplicateContact(error){
+  const message=`${error?.ghlMessage||''} ${error?.message||''}`;
+  return (error?.status===400||error?.status===422)&&/duplicat|already exists/i.test(message);
+ }
+ function rememberedConflict(decision,extra){
+  const noted=decision?.noted;
+  const rows=[];
+  if(noted?.reason)rows.push({field:'contact',reason:noted.reason,phoneContactId:noted.phoneContactId||'',emailContactId:noted.emailContactId||'',otherContactId:noted.otherId||''});
+  if(extra)rows.push(extra);
+  return rows;
+ }
+ async function insertContact(lead,displayName,profile){
+  const bodyFor=next=>createContactBody({leadId:lead,locationId:LOCATION,tags:leadTags(lead),profile:{displayName,phone:next.phone||'',email:next.email||'',conflicts:next.conflicts||[]}});
+  try{return (await api('/contacts/','POST',bodyFor(profile))).contact;}
+  catch(error){
+   if(!duplicateContact(error)||(!profile.phone&&!profile.email))throw error;
+   const created=(await api('/contacts/','POST',bodyFor({phone:'',email:'',conflicts:[{field:'phone'},{field:'email'}]}))).contact;
+   created.duplicateRestriction=true;
+   return created;
+  }
+ }
  async function createShell(lead,displayName){
-  const created=(await api('/contacts/','POST',createContactBody({leadId:lead,locationId:LOCATION,tags:leadTags(lead),profile:{displayName:displayName?.display?displayName:{display:'',firstName:'',lastName:''},phone:'',email:'',conflicts:[]}}))).contact;
+  const created=await insertContact(lead,displayName?.display?displayName:{display:'',firstName:'',lastName:''},{phone:'',email:'',conflicts:[]});
   return validateContact(created,lead);
  }
  async function linkConversationContact(lead,request){
@@ -96,21 +117,26 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
    const current=found[0]||null;
    const placeholder=!!(current&&!formatPhone(current.phone)&&!formatEmail(current.email)&&!relayEmail(current.email));
    const decision=linkDecision({tagged:current?[current]:[],phoneHits,emailHits,placeholder});
-   const blocked=decision.action==='conflict'||decision.action==='conflict-create';
+   if(decision.action==='conflict')throw Error('Ambiguous lead contact');
    const displayName=request.displayName?.display?request.displayName:{display:'',firstName:'',lastName:''};
+   const skipPhone=!!decision.withheld?.phone,skipEmail=!!decision.withheld?.email;
+   const usablePhone=skipPhone?'':phone,usableEmail=skipEmail?'':email;
    if(decision.action==='create'||decision.action==='conflict-create'){
-    const created=(await api('/contacts/','POST',createContactBody({leadId:lead,locationId:LOCATION,tags:leadTags(lead),profile:{displayName,phone:blocked?'':phone,email:blocked?'':email,conflicts:blocked?[{field:'phone'},{field:'email'}]:[]}}))).contact;
-    created.identityConflicts=blocked?[{field:'contact',reason:decision.reason,phoneContactId:decision.phoneContactId||'',emailContactId:decision.emailContactId||''}]:[];
-    return {contact:validateContact(created,lead),conflict:blocked?decision:null};
+    const created=await insertContact(lead,displayName,{phone:usablePhone,email:usableEmail,conflicts:[...(skipPhone?[{field:'phone'}]:[]),...(skipEmail?[{field:'email'}]:[])]});
+    created.identityConflicts=rememberedConflict(decision,created.duplicateRestriction?{field:'contact',reason:'GoHighLevel rejected the phone or email as a duplicate. Nothing was merged.'}:null);
+    return {contact:validateContact(created,lead),conflict:null,noted:decision.noted||null};
    }
    const chosen=[...found,...phoneHits,...emailHits].find(item=>item.id===decision.contactId)||current;
    if(!chosen?.id)throw Error('Lead contact not found yet');
    const contact=await ensureLeadTag(chosen,lead);
    if(decision.action==='adopt'&&decision.previousId&&decision.previousId!==contact.id){try{await api(`/contacts/${encodeURIComponent(decision.previousId)}/tags`,'DELETE',{tags:[tag(lead)]});}catch{/* a remaining second tag is reported on the next turn */}}
-   const patch=contactPatch(contact,{displayName,phone:blocked?'':phone,email:blocked?'':email},lead,{replacePhone:!!(request.replacePhone&&formatPhone(contact.phone)&&formatPhone(contact.phone)===request.previousPhone),replaceEmail:!!(request.replaceEmail&&(formatEmail(contact.email)||relayEmail(contact.email))===request.previousEmail)});
-   if(Object.keys(patch.patch).length){const updated=await api('/contacts/'+encodeURIComponent(contact.id),'PUT',patch.patch);Object.assign(contact,updated?.contact||patch.patch);}
-   contact.identityConflicts=[...(blocked?[{field:'contact',reason:decision.reason,phoneContactId:decision.phoneContactId||'',emailContactId:decision.emailContactId||'',otherContactId:decision.otherId||''}]:[]),...patch.conflicts.map(item=>({field:item.field}))];
-   return {contact:validateContact(contact,lead),conflict:blocked?decision:null};
+   const patch=contactPatch(contact,{displayName,phone:usablePhone,email:usableEmail},lead,{replacePhone:!!(request.replacePhone&&formatPhone(contact.phone)&&formatPhone(contact.phone)===request.previousPhone),replaceEmail:!!(request.replaceEmail&&(formatEmail(contact.email)||relayEmail(contact.email))===request.previousEmail)});
+   if(Object.keys(patch.patch).length){
+    try{const updated=await api('/contacts/'+encodeURIComponent(contact.id),'PUT',patch.patch);Object.assign(contact,updated?.contact||patch.patch);}
+    catch(error){if(!duplicateContact(error))throw error;contact.duplicateRestriction=true;}
+   }
+   contact.identityConflicts=[...rememberedConflict(decision,contact.duplicateRestriction?{field:'contact',reason:'GoHighLevel rejected a phone or email change as a duplicate. The saved contact was left unchanged.'}:null),...patch.conflicts.map(item=>({field:item.field}))];
+   return {contact:validateContact(contact,lead),conflict:null,noted:decision.noted||null};
   }finally{for(const key of held)await store.release(key,owner);}
  }
  function rememberIdentity(s,c){

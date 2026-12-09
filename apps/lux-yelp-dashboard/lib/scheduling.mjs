@@ -47,6 +47,10 @@ export function noticeMs(service, purpose) {
  if (purpose === 'consultation') return service.noticeConsultation || 0;
  return service.noticeDropOff || 0;
 }
+export function dateHasPassed(date, now = new Date()) {
+ const clock = now instanceof Date ? now : new Date(now);
+ return /^\d{4}-\d{2}-\d{2}$/.test(date || '') && date < parts(clock).date;
+}
 export function parts(date, zone = ZONE) {
  const fmt = new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short'});
  const out = {};
@@ -454,12 +458,11 @@ function sameInstant(left, right) {
  const b = Date.parse(right || '');
  return Number.isFinite(a) && a === b;
 }
-export function bookingAction({serviceKey = '', ambiguousService = false, specialConfirmed = false, preference = null, selection = null, offers = [], knownPhone = '', knownEmail = '', phoneRefused = false, emailRefused = false, contactConflict = null, ambiguousContact = false, reserve = false, now = new Date(), context = null} = {}) {
+export function bookingAction({serviceKey = '', ambiguousService = false, specialConfirmed = false, preference = null, selection = null, offers = [], knownPhone = '', knownEmail = '', phoneRefused = false, emailRefused = false, ambiguousContact = false, reserve = false, now = new Date(), context = null} = {}) {
  const clock = now instanceof Date ? now : new Date(now);
  const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
  const schedule = extra => ({needed: true, booked: false, missing: extra.missing || [], declined: {phone: !!phoneRefused, email: !!emailRefused}, detail: extra.detail, phase: extra.phase, appointment: null, notification: notice, diagnostics: {kind: extra.kind, summary: extra.detail}, configuration: context?.staffChanges || [], mismatches: context?.mismatches || []});
- const step = extra => ({handoff: !!extra.handoff, nextActor: extra.nextActor || 'customer', offers: extra.offers || [], commit: extra.commit || null, appointmentId: '', missing: extra.missing || [], exact: !!extra.exact, day: !!extra.day, serviceName: extra.serviceName || '', purposeLabel: extra.purposeLabel || '', type: extra.type, serviceKey: extra.serviceKey || '', purpose: extra.purpose || '', schedule: schedule(extra)});
- if (contactConflict) return step({type: 'contact-conflict', handoff: true, kind: 'contact-conflict', phase: 'collecting', detail: contactConflict.summary || 'The phone and email match different GoHighLevel contacts. Nothing was merged. No appointment has been booked.'});
+ const step = extra => ({handoff: !!extra.handoff, nextActor: extra.nextActor || 'customer', offers: extra.offers || [], commit: extra.commit || null, appointmentId: '', missing: extra.missing || [], exact: !!extra.exact, day: !!extra.day, expired: !!extra.expired, serviceName: extra.serviceName || '', purposeLabel: extra.purposeLabel || '', type: extra.type, serviceKey: extra.serviceKey || '', purpose: extra.purpose || '', schedule: schedule(extra)});
  if (ambiguousService) return step({type: 'clarify-service', kind: 'ambiguous-information', phase: 'collecting', detail: 'The requested service is ambiguous. No appointment has been booked.'});
  const service = SERVICES[serviceKey];
  if (!service) {
@@ -470,6 +473,8 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  const purposeLabel = kindLabel(purpose);
  if (service.eligibility && !specialConfirmed) return step({type: 'confirm-special', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'ambiguous-information', phase: 'collecting', detail: 'Waiting for confirmation before using the $199 tint calendar. No appointment has been booked.'});
  const selected = chosenOffer(selection, offers);
+ const selectedDate = selected?.start ? parts(new Date(selected.start)).date : '';
+ if (dateHasPassed(preference?.date, clock) || dateHasPassed(selectedDate, clock)) return step({type: 'need-time', expired: true, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: 'The earlier date has passed. Waiting for a new day. No appointment has been booked.'});
  const hasTime = !!(preference?.date && Number.isInteger(preference.minutes));
  if (!hasTime && !preference?.date && !selected && !preference?.flexible) return step({type: 'need-time', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: `Waiting for a preferred ${purposeLabel} time. No appointment has been booked.`});
  if (phoneRefused || emailRefused) return step({type: 'contact-declined', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'failed', detail: 'Phone or email was declined. No appointment has been booked.'});
@@ -482,6 +487,7 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  if (context.error) return step({type: 'calendar-unavailable', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'ghl-error', phase: 'failed', detail: context.error});
  const slots = openSlots({service, purpose, now: clock, events: context.events || [], exceptions: context.exceptions || {}});
  const finishCommit = slot => {
+  if (dateHasPassed(parts(new Date(slot.start)).date, clock)) return step({type: 'need-time', expired: true, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: 'The earlier date has passed. Waiting for a new day. No appointment has been booked.'});
   const flags = creationFlags({service, purpose, start: slot.start, now: clock});
   if (!flags.allow) return step({type: 'unavailable', handoff: false, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'collecting', detail: 'The requested time is outside the four-week booking window. No appointment has been booked.'});
   return step({type: 'commit', nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'booking', detail: 'The selected time passed the shop rules. No appointment is confirmed until GoHighLevel returns an id.', commit: {serviceKey: service.key, purpose, start: slot.start, end: slot.end, description: `luxPurpose=${purpose}`, ...flags}});

@@ -187,11 +187,50 @@ test('existing, missing, and conflicting contacts do not update live records', a
  assert.equal(existing.writes.some(write => write.purpose === 'contact-create'), false);
  assert.equal(existing.writes.some(write => write.purpose === 'tags-add' && write.disposition === 'blocked'), true);
  assert.equal(networkWrites(existingRemote.calls).length, 0);
- const conflictRemote = ghlDouble({contacts: [{...realContact, id: 'phone-person', email: ''}, {...realContact, id: 'email-person', phone: '', email: 'pat@example.com'}]});
- const conflict = await turn(createTestSession({owner: 'sam', mode: 'simulated', outcome: 'success', now: new Date(NOW)}), bookingText, conflictRemote);
- assert.match(conflict.reply, /two different customer records/i);
+ const conflictState = createTestSession({owner: 'sam', mode: 'simulated', outcome: 'success', now: new Date(NOW)});
+ const conflictRemote = ghlDouble({contacts: [{...realContact, id: 'phone-person', email: 'phone-person@example.com'}, {...realContact, id: 'email-person', phone: '+17035550199', email: 'pat@example.com'}]});
+ const conflict = await turn(conflictState, bookingText, conflictRemote);
+ assert.doesNotMatch(conflict.reply, /two different|which one|which record|GoHighLevel/i);
+ assert.match(conflict.reply, /book that|open/i);
  assert.equal(conflict.writes.some(write => write.purpose === 'contact-update'), false);
+ assert.equal(conflict.writes.some(write => write.purpose === 'appointment-create'), false);
+ assert.equal(Object.values(conflictState.overlay.contacts).some(contact => contact.phone === '+12025550134' || contact.email === 'pat@example.com'), false);
  assert.equal(networkWrites(conflictRemote.calls).length, 0);
+});
+
+test('the test dashboard keeps a mapped contact when phone and email are split, and a past day cannot be booked', async () => {
+ const {createHash} = await import('node:crypto');
+ const clock = '2026-12-08T15:00:00.000Z';
+ const state = createTestSession({owner: 'sam', mode: 'simulated', outcome: 'success', now: new Date(clock)});
+ const leadTag = 'lux-yelp-' + createHash('sha256').update(state.leadId).digest('hex').slice(0, 24);
+ const mapped = {id: 'mapped-contact', locationId: LOCATION, firstName: 'Pat', lastName: 'Lee', phone: '+12025550134', email: 'pat@example.com', dnd: true, tags: [leadTag, 'lux-yelp-ai', 'lux-yelp-id-' + state.leadId]};
+ const phonePerson = {id: 'phone-person', locationId: LOCATION, firstName: 'Other', phone: '+12025550134', email: 'other-phone@example.com', tags: ['keep-phone']};
+ const emailPerson = {id: 'email-person', locationId: LOCATION, firstName: 'Else', phone: '+17035550199', email: 'pat@example.com', tags: ['keep-email']};
+ const remote = ghlDouble({contacts: [mapped, phonePerson, emailPerson]});
+ const localComplete = messages => {
+  const system = String(messages[0]?.content || '');
+  if (system.includes('LUX_INTERPRET_V1')) return JSON.stringify({scheduling: true, service: {key: 'tint', evidence: 'window tint'}, phone: {value: '202-555-0134', whose: 'customer', evidence: '202-555-0134'}, email: {value: 'pat@example.com', whose: 'customer', evidence: 'pat@example.com'}, preference: {date: '2026-12-06', time: '14:00', evidence: 'December 6 at 2 PM'}});
+  if (system.includes('LUX_SCHEDULE_REPLY_V1')) return JSON.stringify({reply: "You're booked for December 6 at 2 PM."});
+  return JSON.stringify({reply: 'A roof wrap is about $400.'});
+ };
+ const run = text => runTestTurn(state, {text, token: TOKEN, fetchImpl: remote.fetchImpl, complete: localComplete, draft, now: () => clock, pause: async () => {}});
+ const first = await run('Window tint on December 6 at 2 PM. phone: 202-555-0134 email: pat@example.com');
+ const hello = await run('hello?');
+ const choice = await run('this one');
+ for (const result of [first, hello, choice]) {
+  assert.match(result.reply, /already passed/i);
+  assert.match(result.reply, /what day works/i);
+  assert.doesNotMatch(result.reply, /booked|appointment|which one|different record|GoHighLevel/i);
+  assert.equal(result.writes.some(write => write.purpose === 'appointment-create'), false);
+  assert.equal(result.writes.some(write => write.purpose === 'contact-update'), false);
+ }
+ assert.equal(hello.reply, choice.reply);
+ assert.equal(mapped.phone, '+12025550134');
+ assert.equal(mapped.email, 'pat@example.com');
+ assert.equal(mapped.dnd, true);
+ assert.equal(phonePerson.tags.includes(leadTag), false);
+ assert.equal(emailPerson.tags.includes(leadTag), false);
+ assert.equal(networkWrites(remote.calls).length, 0);
 });
 
 test('sessions stay isolated from each other and from production tables', async () => {

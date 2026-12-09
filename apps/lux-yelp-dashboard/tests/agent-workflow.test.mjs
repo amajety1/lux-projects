@@ -70,7 +70,7 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
  const api=async(path,method='GET',body)=>{
   apiLog.push({path,method});
   if(path==='/contacts/search'){let list=contacts.filter(c=>!c.hiddenFromSearch);for(const filter of body?.filters||[]){if(filter.field==='tags')list=list.filter(c=>(c.tags||[]).includes(filter.value));if(filter.field==='phone')list=list.filter(c=>String(c.phone||'')===String(filter.value||''));if(filter.field==='email')list=list.filter(c=>String(c.email||'').toLowerCase()===String(filter.value||'').toLowerCase());}return {contacts:list};}
-  if(path==='/contacts/'){const c={...body,id:'contact'+(contacts.length+1)};contacts.push(c);return {contact:c};}
+  if(path==='/contacts/'){if(control.duplicateContact){control.duplicateContact--;const error=Error('GHL POST /contacts/ returned 400');error.status=400;error.ghlMessage='This location does not allow duplicated contacts.';throw error;}const c={...body,id:'contact'+(contacts.length+1)};contacts.push(c);return {contact:c};}
   if(method==='PUT'&&/^\/contacts\/[^/]+$/.test(path)){const id=decodeURIComponent(path.split('/')[2]);const contact=contacts.find(c=>c.id===id);if(!contact)throw Error('Missing contact');Object.assign(contact,body);return {contact};}
   if(method==='GET'&&/^\/contacts\/[^/]+$/.test(path)){
    const id=decodeURIComponent(path.slice('/contacts/'.length));
@@ -577,11 +577,68 @@ test('an existing contact is reused, and phone and email on different people are
  assert.equal(clash.contacts[1].email,'aniketmaj21@gmail.com');
  assert.equal(clash.contacts[2].phone,undefined);
  assert.equal(clash.contacts[2].email,undefined);
- assert.equal(clash.snapshots.at(-1).schedule.diagnostics.kind,'contact-conflict');
- assert.match(clash.snapshots.at(-1).schedule.detail,/different GoHighLevel contacts/);
- assert.doesNotMatch(JSON.parse(conflicted.plan_json).reply,/phone number for your appointment/i);
- assert.match(JSON.parse(conflicted.plan_json).reply,/different customer records/i);
+ assert.ok(clash.contacts[2].identityConflicts.some(item=>/different GoHighLevel contacts/i.test(item.reason)));
+ assert.notEqual(clash.snapshots.at(-1).schedule.diagnostics.kind,'contact-conflict');
+ assert.equal(clash.snapshots.at(-1).schedule.identityConflict.phoneContactId,'phone-person');
+ assert.equal(clash.snapshots.at(-1).schedule.identityConflict.emailContactId,'email-person');
+ assert.doesNotMatch(JSON.parse(conflicted.plan_json).reply,/phone number for your appointment|different customer records|which record|which one/i);
+ assert.match(JSON.parse(conflicted.plan_json).reply,/Should I book that|10:00|open/i);
  assert.equal(clash.control.posts||0,0);
+});
+test('a mapped lead keeps going when phone and email match other people, and a past day is not booked',async()=>{
+ const clock='2026-12-08T15:00:00.000Z';
+ const lead='mappedlead01';
+ const leadTag='lux-yelp-'+createHash('sha256').update(lead).digest('hex').slice(0,24);
+ const x=setup({mode:'production',now:()=>clock});
+ x.contacts.push(
+  {id:'mapped',firstName:'Pat',lastName:'Lee',phone:'+12025550134',email:'pat@example.com',dnd:true,locationId:LOCATION,tags:[leadTag,'lux-yelp-ai','lux-yelp-id-'+lead]},
+  {id:'phone-person',firstName:'Other',phone:'+12025550134',email:'other-phone@example.com',dnd:true,locationId:LOCATION,tags:['keep-phone']},
+  {id:'email-person',firstName:'Else',phone:'+17035550199',email:'pat@example.com',locationId:LOCATION,tags:['keep-email']},
+ );
+ x.control.interpret=async()=>JSON.stringify({scheduling:true,service:{key:'tint',evidence:'window tint'},phone:{value:'202-555-0134',whose:'customer',evidence:'202-555-0134'},email:{value:'pat@example.com',whose:'customer',evidence:'pat@example.com'},preference:{date:'2026-12-06',time:'14:00',evidence:'December 6 at 2 PM',flexible:false}});
+ x.control.replyModel=async()=>JSON.stringify({reply:"You're booked for December 6 at 2 PM."});
+ const base={businessId:BUSINESS,leadId:lead,userType:'CONSUMER',customerName:'Pat L.'};
+ const replies=[];
+ for(const [eventId,text] of [['past','Window tint on December 6 at 2 PM. phone: 202-555-0134 email: pat@example.com'],['hello','hello?'],['choice','this one']]){
+  const turned=await x.w.prepare({...base,eventId,text});
+  replies.push(JSON.parse(turned.plan_json).reply);
+ }
+ for(const reply of replies){
+  assert.match(reply,/already passed/i);
+  assert.match(reply,/what day works/i);
+  assert.doesNotMatch(reply,/booked|appointment|which one|different record|different customer|GoHighLevel/i);
+ }
+ assert.equal(replies[1],replies[2]);
+ assert.equal(x.contacts.map(contact=>contact.id).join(','),'mapped,phone-person,email-person');
+ assert.equal(x.snapshots.at(-1).contactId,'mapped');
+ assert.equal(x.contacts[0].phone,'+12025550134');
+ assert.equal(x.contacts[0].email,'pat@example.com');
+ assert.equal(x.contacts[0].dnd,true);
+ assert.equal(x.contacts[1].email,'other-phone@example.com');
+ assert.equal(x.contacts[1].tags.includes(leadTag),false);
+ assert.equal(x.contacts[2].phone,'+17035550199');
+ assert.equal(x.contacts[2].tags.includes(leadTag),false);
+ assert.ok(x.contacts[0].identityConflicts.some(item=>item.phoneContactId==='phone-person'&&item.emailContactId==='email-person'));
+ assert.equal(x.control.posts||0,0);
+ const saved=JSON.parse(Buffer.from(x.notes.at(-1).body.split('LUX_YELP_STATE_V1:')[1],'base64').toString());
+ assert.equal(saved.verified.preference,null);
+ assert.equal(saved.verified.phone,'+12025550134');
+ assert.equal(saved.verified.email,'pat@example.com');
+ assert.equal(saved.schedule.booked,false);
+ assert.equal(saved.schedule.appointment,null);
+});
+test('a duplicate contact create is stored without the conflicting fields and the visit still continues',async()=>{
+ const clock='2026-12-09T15:00:00.000Z';
+ const x=setup({now:()=>clock});
+ x.control.duplicateContact=1;
+ const turned=await x.w.prepare({...event,eventId:'dup',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
+ assert.equal(x.contacts.length,1);
+ assert.equal(x.contacts[0].phone,undefined);
+ assert.equal(x.contacts[0].email,undefined);
+ assert.match(x.contacts[0].identityConflicts.map(item=>item.reason).join(' '),/duplicate/i);
+ assert.doesNotMatch(JSON.parse(turned.plan_json).reply,/different record|which one|which record/i);
+ assert.match(JSON.parse(turned.plan_json).reply,/Should I book that|10:00|open/i);
+ assert.equal(x.control.posts||0,0);
 });
 test('a repeated event does not book twice, and a changed day is not the old slot',async()=>{
  const clock='2026-12-09T15:00:00.000Z';

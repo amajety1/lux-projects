@@ -1,4 +1,4 @@
-import {SERVICES, bookingAction, bookingResult, formatWhen, zonedTimeToUtc} from '../scheduling.mjs';
+import {SERVICES, bookingAction, bookingResult, dateHasPassed, formatWhen, parts, zonedTimeToUtc} from '../scheduling.mjs';
 import {applyUnderstanding, emptyVerified, interpretRequest, parseModelJson, replyGuard, replyRequest, toolResult} from '../conversation-understanding.mjs';
 
 const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
@@ -47,6 +47,7 @@ async function readReply(complete, messages) {
 }
 function continuation(action, extra) {
  if (extra.appointmentId) return `You're booked for ${extra.when || 'that time'}. This chat is the confirmation (${extra.appointmentId}). That's the ${extra.purpose || 'appointment'} time, not a promise the work is done that day.`;
+ if (action.type === 'need-time' && action.expired) return `That day has already passed. What day works for the ${action.purposeLabel || 'visit'}?`;
  if (action.type === 'need-time') return `What day works for the ${action.purposeLabel || 'visit'}?`;
  if (action.type === 'need-contact') {
   const missing = action.missing || [];
@@ -72,7 +73,6 @@ function continuation(action, extra) {
  if (action.type === 'availability-empty') return `Nothing open on ${windowText(action.schedule?.availability?.searched)}.`;
  if (action.type === 'availability-error') return "We couldn't pull the calendar, so we don't know what's open. The lookup failed. That's not a full day.";
  if (action.type === 'availability-clarify') return action.schedule?.availability?.clarification || 'Which day?';
- if (action.type === 'contact-conflict') return "That phone and email are on two different records, so we left them separate. Which one should we use?";
  if (action.type === 'calendar-unavailable') return "We can't see the calendar right now, so we haven't held a time.";
  if (action.type === 'failed' || action.type === 'uncertain' || action.type === 'unavailable' || action.type === 'no-opening' || action.type === 'contact-declined') return action.schedule?.detail || "That didn't book. Nothing is held.";
  return '';
@@ -142,12 +142,11 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  traceUnderstanding(activity, understanding);
  if (understanding.ok && understanding.availability?.intent === 'browse' && !understanding.selection) return answerAvailability({complete, draft, pricing, reviewComplete, messages, understanding, prior, clock, loadAvailability, wantsPrice, activity});
  const linked = await resolveContact({verified: understanding.verified, displayName: understanding.verified.name, replacePhone: understanding.phoneCorrected, replaceEmail: understanding.emailCorrected, previousPhone: prior.phone || '', previousEmail: prior.email || ''});
- const conflict = linked.conflict ? {summary: `${linked.conflict.reason} Nothing was merged. No appointment has been booked.`, ...linked.conflict} : null;
  const knownPhone = understanding.verified.phone || '';
  const knownEmail = understanding.verified.email || '';
- const scheduling = !!(understanding.scheduling || conflict || (understanding.ambiguousContact && (understanding.scheduling || prior.service || prior.preference)));
- if (!understanding.ok && !prior.service && !prior.preference && !conflict) return draftTurn(activity, linked.contact, understanding, 'The interpreter could not schedule this turn. No appointment request was attempted.');
- if (understanding.ok && !scheduling) return draftTurn(activity, linked.contact, understanding, 'This turn was a quote or question. No appointment request was attempted.');
+ const scheduling = !!(understanding.scheduling || (understanding.ambiguousContact && (understanding.scheduling || prior.service || prior.preference)));
+ if (!understanding.ok && !prior.service && !prior.preference) return forgetPassedDate(draftTurn(activity, linked.contact, understanding, 'The interpreter could not schedule this turn. No appointment request was attempted.'), clock);
+ if (understanding.ok && !scheduling) return forgetPassedDate(draftTurn(activity, linked.contact, understanding, 'This turn was a quote or question. No appointment request was attempted.'), clock);
  if (!understanding.ok) {
   const action = {type: 'interpretation-failed', handoff: true, nextActor: 'lux', missing: [], offers: [], schedule: failedSchedule(understanding.diagnostics.summary)};
   traceBooking(activity, action, null);
@@ -157,14 +156,14 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
   return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule.diagnostics, scheduling: true};
  }
  const fields = {serviceKey: understanding.verified.serviceAmbiguous ? '' : understanding.verified.service, ambiguousService: !!understanding.verified.serviceAmbiguous, specialConfirmed: !!understanding.verified.specialConfirmed, preference: understanding.verified.preference, selection: understanding.selection, offers: understanding.verified.offers || [], reserve: !!understanding.reserve, knownPhone, knownEmail, phoneRefused: !!understanding.verified.phoneRefused, emailRefused: !!understanding.verified.emailRefused, ambiguousContact: !!understanding.ambiguousContact && (!knownPhone || !knownEmail), now: clock};
- let action = bookingAction({...fields, contactConflict: conflict, context: null});
+ let action = bookingAction({...fields, context: null});
  if (action.type === 'need-calendar') {
   const moment = bookingMoment(fields);
   let context = await readBookingCalendar(loadSchedule, {serviceKey: fields.serviceKey, purpose: action.purpose, start: moment.start, span: moment.span});
-  action = applyCalendar(fields, conflict, context);
+  action = applyCalendar(fields, context);
   if (!context?.error && moment.span === 'slot' && (action.type === 'no-opening' || (action.type === 'offer' && !action.exact))) {
    context = await readBookingCalendar(loadSchedule, {serviceKey: fields.serviceKey, purpose: action.purpose, start: moment.start, span: 'horizon'});
-   action = applyCalendar(fields, conflict, context);
+   action = applyCalendar(fields, context);
   }
  }
  if (understanding.ambiguousContact && action.type === 'need-contact' && action.schedule) {
@@ -172,15 +171,15 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
   action.schedule.detail = detail;
   action.schedule.diagnostics = {kind: 'ambiguous-information', summary: detail};
  }
- if (conflict && action.schedule) action.schedule.diagnostics = {...action.schedule.diagnostics, kind: 'contact-conflict', phoneContactId: conflict.phoneContactId || '', emailContactId: conflict.emailContactId || '', otherContactId: conflict.otherId || ''};
+ if (linked.noted && action.schedule) action.schedule.identityConflict = {reason: linked.noted.reason || '', phoneContactId: linked.noted.phoneContactId || '', emailContactId: linked.noted.emailContactId || '', otherContactId: linked.noted.otherId || ''};
  if (action.type === 'commit') {
   const committed = await commit({...action.commit, mismatches: action.schedule?.mismatches || []});
   action = settle(action, committed);
   if (committed?.status === 'unavailable') {
    const wider = await readBookingCalendar(loadSchedule, {serviceKey: fields.serviceKey, purpose: action.purpose, start: action.commit?.start || '', span: 'horizon'});
-   if (wider.error) action = applyCalendar(fields, conflict, wider);
+   if (wider.error) action = applyCalendar(fields, wider);
    else {
-    const again = bookingAction({...fields, reserve: false, contactConflict: conflict, context: wider});
+    const again = bookingAction({...fields, reserve: false, context: wider});
     if (again.type !== 'commit') action = again;
    }
   }
@@ -193,7 +192,18 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  const reply = await safeReply(complete, messages, action, {knownPhone, knownEmail, phoneRefused: understanding.verified.phoneRefused, emailRefused: understanding.verified.emailRefused, priceDraft, appointmentId: action.appointmentId || '', purpose: action.purposeLabel || '', when: bookedAt ? formatWhen(bookedAt) : ''});
  recordReplyFailure(action, reply);
  traceReply(activity, reply);
+ forgetPassedDate({verified: understanding.verified}, clock);
  return {useDraft: false, contact: linked.contact, verified: understanding.verified, schedule: action.schedule, result: resultOf(reply, action), diagnostics: action.schedule?.diagnostics || understanding.diagnostics, scheduling: true};
+}
+function forgetPassedDate(result, clock) {
+ const verified = result?.verified;
+ if (!verified) return result;
+ const offerPast = (verified.offers || []).some(offer => offer?.start && dateHasPassed(parts(new Date(offer.start)).date, clock));
+ if (dateHasPassed(verified.preference?.date, clock) || offerPast) {
+  verified.preference = null;
+  verified.offers = [];
+ }
+ return result;
 }
 function bookingMoment(fields) {
  const offers = fields.offers || [];
@@ -220,8 +230,8 @@ async function readBookingCalendar(loadSchedule, request) {
  try { return await loadSchedule(request); }
  catch (error) { return {error: error instanceof Error ? error.message : 'Calendar read failed', checks: []}; }
 }
-function applyCalendar(fields, conflict, context) {
- const action = bookingAction({...fields, contactConflict: conflict, context});
+function applyCalendar(fields, context) {
+ const action = bookingAction({...fields, context});
  if (action.schedule) {
   action.schedule.configuration = context?.staffChanges || [];
   action.schedule.mismatches = context?.mismatches || [];
