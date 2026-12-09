@@ -19,5 +19,6 @@ function ensureFollowUpCron() {
  config.migrations = [{tag: "v1-inbox-events", new_sqlite_classes: ["InboxEvents"]}];
  if (!config.vars) config.vars = {};
  config.vars.APP_ORIGIN ||= "https://lux-yelp-dashboard.aniketmaj21.workers.dev";
+ config.observability = {enabled: true, head_sampling_rate: 1};
  writeFileSync(path, JSON.stringify(config, null, 2) + "\n");
 }

@@ -1,11 +1,11 @@
-import {readFileSync} from 'node:fs';
 import {fingerprint} from './yelp-agent/agent.mjs';
 import {draftWithNotes} from '../chatbot/draft.mjs';
 import {ANSWER_MODEL, openaiComplete} from '../chatbot/openai.mjs';
 import {draftClosed, prepareDraft, threadRevision} from './agent-draft-policy.mjs';
 import {loadLeadConversation} from './inbox-feed.mjs';
-
-const pricing = JSON.parse(readFileSync(new URL('./yelp-agent/pricing.json', import.meta.url), 'utf8'));
+// The Worker bundle inlines this JSON. Reading it through import.meta.url throws
+// while the API route is loading, so login never runs.
+import pricing from './yelp-agent/pricing.json' with { type: 'json' };
 const json = (data, status = 200) => Response.json(data, {status, headers: {'Cache-Control': 'no-store'}});
 
 // The inbox and this handler both load the lead through loadLeadConversation.

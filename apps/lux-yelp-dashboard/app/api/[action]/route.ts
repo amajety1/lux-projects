@@ -38,7 +38,7 @@ async function dispatch(req:Request){try{
  if(route==='yelp-inbound')return yelpInbound(req);
  if(route==='agent-alert')return ingestAgentAlert(req);
  if(route==='agent-run')return agentRuntime(req);
- if(req.method==='POST'&&route==='login')return login(req);
+ if(req.method==='POST'&&route==='login')return await login(req);
  if(req.method==='POST'&&!sameOrigin(req))return json({error:'Request not allowed'},403);
  const user=await getUser(req);if(!user)return json({error:'Sign in to view the dashboard'},401);
  const url=new URL(req.url),origin=req.headers.get('origin');if(req.method==='POST'&&origin&&origin!==url.origin)return json({error:'Cross-origin request denied'},403);
