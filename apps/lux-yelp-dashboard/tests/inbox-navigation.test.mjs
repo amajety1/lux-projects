@@ -177,10 +177,12 @@ test('a failed follow-up stays visible',async()=>{
 });
 test('a synced photo is shown and a missing photo is only an internal flag',async()=>{
  const photo='https://s3-media0.fl.yelpcdn.com/bphoto/hood.jpg';
- const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Cherry C.',name:'Cherry C.',source:'live',updated:'2026-12-09T19:30:00Z',messages:[{role:'user',content:"Here's a photo",eventId:'photo-1',at:'2026-12-09T19:23:00Z',attachments:[{url:photo,type:'image',name:'Customer photo'}]},{role:'user',content:"Here's a photo",eventId:'photo-2',at:'2026-12-09T19:40:00Z',photoMissing:true}]}]);
+ const stored=`https://lux-yelp-dashboard.aniketmaj21.workers.dev/api/customer-photo?id=photo-3&t=${'ab'.repeat(32)}`;
+ const p=await inbox([{id:'yelp:A',leadId:'A',customerName:'Cherry C.',name:'Cherry C.',source:'live',updated:'2026-12-09T19:30:00Z',messages:[{role:'user',content:"Here's a photo",eventId:'photo-1',at:'2026-12-09T19:23:00Z',attachments:[{url:photo,type:'image',name:'Customer photo'}]},{role:'user',content:"Here's a photo",eventId:'photo-3',at:'2026-12-09T19:30:00Z',attachments:[{url:stored,type:'image',name:'Customer photo'}]},{role:'user',content:"Here's a photo",eventId:'photo-2',at:'2026-12-09T19:40:00Z',photoMissing:true}]}]);
  const html=p.get('#detail').innerHTML;
  assert.match(html,new RegExp(photo.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
  assert.match(html,/<img /);
+ assert.match(html,/\/api\/customer-photo\?id=photo-3/);
  assert.doesNotMatch(html,/Photo did not sync|did not come through|resend/i);
 });
 test('composer shows the standard draft intent buttons',async()=>{

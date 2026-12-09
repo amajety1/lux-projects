@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {answerQuestion} from '../chatbot/answer.mjs';
 import {openaiComplete} from '../chatbot/openai.mjs';
-import {asksToResendPhoto, attachmentsOf, cleanMessage, photoWasSent} from '../lib/chat-messages.mjs';
+import {asksToResendPhoto, attachmentsOf, cleanMessage, photoWasSent, yelpImageUrl} from '../lib/chat-messages.mjs';
 import {reconcileChats} from '../lib/chat-records.mjs';
 import {replyGuard, replyRequest} from '../lib/conversation-understanding.mjs';
 
@@ -19,6 +19,11 @@ test('Yelp photo fields are kept and other links are not', () => {
  assert.equal(photoWasSent('The car is white.'), false);
  assert.equal(asksToResendPhoto('No need to resend it. We can look in person.'), false);
  assert.equal(asksToResendPhoto('Could you resend the photo?'), true);
+ const stored=`https://lux-yelp-dashboard.aniketmaj21.workers.dev/api/customer-photo?id=photo-1&t=${'ab'.repeat(32)}`;
+ assert.equal(yelpImageUrl(stored), stored);
+ assert.equal(attachmentsOf({attachments:[stored]}).length, 1);
+ assert.equal(yelpImageUrl('https://lux-yelp-dashboard.aniketmaj21.workers.dev/api/inbox'), '');
+ assert.equal(yelpImageUrl(`https://lux-yelp-dashboard.aniketmaj21.workers.dev/api/customer-photo?id=photo-1&t=${'ab'.repeat(4)}`), '');
 });
 
 test('a saved photo event keeps its image and a photo with no file stays flagged', () => {

@@ -31,9 +31,17 @@ function rawAttachments(m,seen=new Set()){
  for(const nested of [m.event_content,m.eventContent])if(nested&&typeof nested==='object')values.push(...rawAttachments(nested,seen));
  return values;
 }
+function storedPhotoUrl(url){
+ if(url.protocol!=='https:'||url.username||url.password||url.hostname!=='lux-yelp-dashboard.aniketmaj21.workers.dev'||url.pathname!=='/api/customer-photo')return '';
+ const id=url.searchParams.get('id')||'',token=url.searchParams.get('t')||'';
+ if(!/^[-_A-Za-z0-9]{1,80}$/.test(id)||!/^[a-f0-9]{64}$/.test(token))return '';
+ return `${url.origin}${url.pathname}?id=${encodeURIComponent(id)}&t=${token}`;
+}
 export function yelpImageUrl(value){
  try{
   const url=new URL(attachmentUrl(value));
+  const saved=storedPhotoUrl(url);
+  if(saved)return saved;
   const host=url.hostname.toLowerCase();
   const yelpHost=/(^|\.)yelpcdn\.com$/.test(host)||(/yelp/.test(host)&&/(^|\.)amazonaws\.com$/.test(host))||((/(^|\.)yelp\.com$/.test(host))&&/photo|attachment|image|\/bphoto\//i.test(url.pathname));
   if(url.protocol!=='https:'||url.username||url.password||!yelpHost)return '';

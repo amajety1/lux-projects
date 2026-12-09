@@ -32,8 +32,25 @@ async function sync(){
  const before=await cached();for(const c of before.conversations)await saveMessages(c.leadId,c.messages);for(const c of conversations)await saveMessages(c.leadId,c.messages);
  const value={updated:new Date().toISOString(),conversations};await db().prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind('conversations',JSON.stringify(value)).run();await markImported(db(),value.updated);for(const c of conversations)if(c?.leadId)await db().prepare("INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind('yelp-thread:'+c.leadId,JSON.stringify(c)).run();return value;
 }
+async function serveStoredPhoto(req:Request){
+ const url=new URL(req.url);
+ const id=url.searchParams.get('id')||'',token=url.searchParams.get('t')||'';
+ if(!/^[-_A-Za-z0-9]{1,80}$/.test(id)||!/^[a-f0-9]{64}$/.test(token))return new Response('Not found',{status:404});
+ const row=await db().prepare('SELECT value FROM cache WHERE key=?').bind('customer-photo:'+id).first<{value:string}>();
+ if(!row)return new Response('Not found',{status:404});
+ let saved:any;try{saved=JSON.parse(row.value)}catch{return new Response('Not found',{status:404})}
+ const expected=typeof saved.token==='string'?saved.token:'';
+ if(expected.length!==token.length)return new Response('Not found',{status:404});
+ let mismatch=0;for(let i=0;i<token.length;i++)mismatch|=token.charCodeAt(i)^expected.charCodeAt(i);
+ if(mismatch||typeof saved.data!=='string'||saved.data.length>2000000)return new Response('Not found',{status:404});
+ const type=saved.type==='image/png'?'image/png':saved.type==='image/webp'?'image/webp':'image/jpeg';
+ const binary=atob(saved.data),bytes=new Uint8Array(binary.length);
+ for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+ return new Response(bytes,{headers:{'Content-Type':type,'Cache-Control':'private, max-age=86400','X-Content-Type-Options':'nosniff'}});
+}
 async function dispatch(req:Request){try{
  const route=new URL(req.url).pathname.split('/').at(-1);
+ if(req.method==='GET'&&route==='customer-photo')return serveStoredPhoto(req);
  if(route==='yelp-relay')return yelpRelay(req);
  if(route==='yelp-inbound')return yelpInbound(req);
  if(route==='agent-alert')return ingestAgentAlert(req);
