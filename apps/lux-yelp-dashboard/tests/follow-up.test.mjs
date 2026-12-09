@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {answerQuestion} from '../chatbot/answer.mjs';
 import {buildFollowUpRecord, classify, decideClaim, followUpDue, freshConfirmation, inSendWindow, nyParts, obligationFor, planFollowUp, pumpFollowUps, receiptAllowed} from '../lib/yelp-follow-up.mjs';
 
 const quiet = {messages: [{role: 'assistant', content: 'Full car tint is $250.', sentAt: '2026-07-15T14:00:00.000Z'}], paused: false, stopped: false, closed: false};
@@ -162,4 +163,45 @@ test('a missed receipt becomes a visible failure and is not sent again', async (
  assert.match(records[0].error, /not sent again/);
  assert.equal(calls, 0);
  assert.equal(receiptAllowed(records[0], {businessId: '0-r19KGUxshc2l7Z2_8alw', leadId: 'lead', replyHash: 'nope', yelpSuccess: true}), false);
+});
+
+function remindsAboutPendingOffer(request) {
+ const system = String(request[0]?.content || '');
+ const packed = request.length === 2 && String(request[1]?.content || '').trim().startsWith('{');
+ const conversation = packed ? JSON.parse(request[1].content).conversation : request.slice(1).filter(message => message.role === 'user' || message.role === 'assistant');
+ const last = [...conversation].reverse().find(message => message.role === 'assistant')?.content || '';
+ const stays = /stay on the decision/i.test(system);
+ const jumpsAhead = /ask one short next question|which film or which windows/i.test(system);
+ if (!stays || jumpsAhead) return JSON.stringify({reply: 'Hey, just checking in—how dark would you like the tint to be?', nextActor: 'customer', citations: []});
+ const price = [...last.matchAll(/\$\d[\d,]*/g)].at(-1)?.[0] || '';
+ const scope = /front door windows/i.test(last) ? 'the front windows' : 'that option';
+ return JSON.stringify({reply: `Hey, any thoughts on the ${price} option for ${scope}?`.replace(/\s+/g, ' '), nextActor: 'customer', citations: []});
+}
+function stillTheOffer(reply) {
+ assert.match(reply, /149/);
+ assert.match(reply, /front windows/i);
+ assert.doesNotMatch(reply, /dark|shade|how dark|schedule|book|appointment|civic|honda|—|–|just checking in|certainly/i);
+}
+
+test('a quiet customer is reminded of the unanswered front-window offer, not asked a new job question', async () => {
+ const offer = 'Full-car tint is above your $150–$175 budget, but we can tint just the two front door windows with MEGAMAX Nano Ceramic for $149 total. Would that work for you?';
+ const messages = [
+  {role: 'user', content: 'My budget is $150 to $175 for full car tint on my Honda Civic.', sentAt: '2026-12-08T15:00:00.000Z'},
+  {role: 'assistant', content: offer, sentAt: '2026-12-08T15:05:00.000Z'},
+ ];
+ const record = {...buildFollowUpRecord({confirmedAt: '2026-12-08T15:05:00.000Z', leadId: 'socko', sourceId: 'agent-job:socko', sourceKind: 'agent', text: offer, nextActor: 'customer', enabled: true, now: '2026-12-08T15:05:00.000Z'}), text: ''};
+ const records = [record];
+ const due = followUpDue(record.sourceSentAt);
+ await pumpFollowUps({
+  async list() {return records.map(item => ({...item}));},
+  async loadContext() {return {messages, paused: false, stopped: false, closed: false};},
+  async cas(previous, from, patch) {if (records[0].status !== from) return null; Object.assign(records[0], patch); return {...records[0]};},
+  async complete(request) {return remindsAboutPendingOffer(request);},
+  async deliver() {return true;},
+  now: () => due,
+ });
+ assert.equal(records[0].status, 'queued');
+ stillTheOffer(records[0].text);
+ const drafted = await answerQuestion({messages, notes: [{file: 'tint.md', text: 'Front door windows can be priced from the sheet.'}], complete: remindsAboutPendingOffer});
+ stillTheOffer(drafted.reply);
 });

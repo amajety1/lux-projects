@@ -11,7 +11,7 @@ export const DRAFT_INTENTS = [
   id: 'follow-up',
   label: 'Follow-up',
   description: 'Check in after Lux already replied and the customer went quiet.',
-  instructions: 'Write a short follow-up check-in. Assume Lux already answered earlier. Briefly restate the relevant estimate or offer, ask if they still want help, and invite a simple next step. Keep it warm and brief. Do not invent that we called, emailed, or reserved a slot.',
+  instructions: 'Write a short, casual follow-up about the decision Lux already asked and the customer has not answered. Remind them of that offer. Do not ask a new question about shade, film, windows, or scheduling before they answer. Do not assume they agreed. Do not repeat the vehicle. Do not use an em dash. Do not add a price that is not already in the conversation. Do not say we called, emailed, or reserved a slot.',
  },
  {
   id: 'clarify',

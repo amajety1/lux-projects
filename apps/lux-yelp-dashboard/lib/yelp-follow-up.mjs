@@ -143,26 +143,32 @@ export function liveBlock(record, ctx) {
  return '';
 }
 
-export function acceptableFollowUp(text) {
+function amounts(text) {
+ return [...String(text || '').matchAll(/\$\s*(\d[\d,]*(?:\.\d+)?)/g)].map(match => match[1].replace(/,/g, ''));
+}
+export function acceptableFollowUp(text, messages) {
  const reply = String(text || '').trim();
  if (reply.length < 2 || reply.length > 400) return '';
- if (/\$|\bdiscount\b|\bpercent off\b|\b% off\b/i.test(reply)) return '';
+ if (/[—–]/.test(reply)) return '';
+ if (/\bdiscount\b|\bpercent off\b|\b% off\b/i.test(reply)) return '';
  if (/\b(?:available|availability|appointment|reserved|booked)\b/i.test(reply)) return '';
  if (/\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b[^.]{0,40}\b(?:at|@)\s*\d/i.test(reply)) return '';
  if (/\b(?:we(?:'|’)ll call|i(?:'|’)ll call)\b/i.test(reply)) return '';
+ const known = new Set((messages || []).flatMap(message => amounts(typeof message === 'string' ? message : message?.content)));
+ if (amounts(reply).some(amount => !known.has(amount))) return '';
  return reply;
 }
 
-export function parseFollowUp(raw) {
+export function parseFollowUp(raw, messages) {
  const text = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
  const parsed = JSON.parse(text);
- return acceptableFollowUp(parsed?.reply);
+ return acceptableFollowUp(parsed?.reply, messages);
 }
 
 export function followUpRequest(messages) {
  const conversation = (messages || []).filter(message => message && (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string').slice(-12).map(message => ({role: message.role, content: message.content.slice(0, 1500)}));
  return [
-  {role: 'system', content: 'You write one short Lux Garage text. Lux already replied and the customer has not answered. Write a natural check-in in one or two sentences. Use the conversation only so the note fits that customer. Do not repeat the quote, list prices, mention a discount, invent a time or an opening, or pressure the customer. Do not say this message is automatic. Return JSON only: {"reply": string}'},
+  {role: 'system', content: 'You write one short Lux Garage text. Lux already replied and the customer has not answered. Stay on the decision in that latest Lux message. Remind them of that offer in one casual sentence and ask if it still works. Do not ask about a different detail, such as shade, film, windows, a day, or a visit, before they answer. Do not assume they agreed. Do not repeat the vehicle. Do not use an em dash or a canned opener. Do not add a price, discount, or time that is not already in the conversation. Do not say this message is automatic. Say we, not I. Return JSON only: {"reply": string}'},
   {role: 'user', content: JSON.stringify({conversation})},
  ];
 }
@@ -279,10 +285,10 @@ export async function pumpFollowUps({list, loadContext, cas, complete, deliver, 
   if (decision.action !== 'send') continue;
   if (mode !== 'live' && record.leadId !== DUMMY) {results.push({id: record.id, action: 'skipped-test'}); continue;}
   started += 1;
-  let text = acceptableFollowUp(record.text);
+  let text = acceptableFollowUp(record.text, ctx.messages);
   let attempts = Number(record.attempts) || 0;
   if (!text) {
-   try {text = parseFollowUp(await complete(followUpRequest(ctx.messages)));} catch {text = '';}
+   try {text = parseFollowUp(await complete(followUpRequest(ctx.messages)), ctx.messages);} catch {text = '';}
    attempts += 1;
    if (!text) {
     const failed = attempts >= 3;
