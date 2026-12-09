@@ -1,11 +1,53 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ads manager · Lux Garage</title><style>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ads tracking · Lux Garage</title><style>
 :root{color-scheme:light;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#24332b;background:#f2f5f3;--line:#d8e2dc;--muted:#607167;--accent:#216b52}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}button,a{touch-action:manipulation}a{color:var(--accent);text-underline-offset:3px}button{font:inherit;background:#fff;border:1px solid #c5d2c9;border-radius:8px;padding:8px 12px;min-height:38px;cursor:pointer;line-height:1.3}button:hover{background:#eef4f0}.quiet{background:transparent;border-color:transparent;color:var(--muted)}:focus-visible{outline:3px solid #82b397;outline-offset:2px}h1,h2{margin:0;line-height:1.3}h1{font-size:22px;letter-spacing:-.6px}h2{font-size:19px;letter-spacing:-.3px}p{margin:6px 0}.muted{color:var(--muted)}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}button,a{touch-action:manipulation}a{color:var(--accent);text-underline-offset:3px}button{font:inherit;background:#fff;border:1px solid #c5d2c9;border-radius:8px;padding:8px 12px;min-height:38px;cursor:pointer;line-height:1.3}button:hover{background:#eef4f0}.quiet{background:transparent;border-color:transparent;color:var(--muted)}:focus-visible{outline:3px solid #82b397;outline-offset:2px}h1,h2{margin:0;line-height:1.3}h1{font-size:22px;letter-spacing:-.6px}h2{font-size:19px;letter-spacing:-.3px}p{margin:6px 0}.muted{color:var(--muted)}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}[hidden]{display:none!important}
 header{flex:none;background:#fff;border-bottom:1px solid var(--line)}header>div{padding:12px 20px;display:flex;justify-content:space-between;align-items:center;gap:16px}.brand-block{display:flex;align-items:center;gap:20px}.brand{font-size:13px;font-weight:750;letter-spacing:1.2px;color:#52695b}header nav{display:flex;gap:18px;align-items:center;font-size:14px}
-main{flex:1;padding:24px 20px 40px;max-width:1100px;width:100%;margin:0 auto}.panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:28px}.empty{padding:48px 20px;text-align:center;color:var(--muted)}.empty h2{color:#465e4d;margin-bottom:8px}#error{color:#9b3623;white-space:pre-wrap;min-height:1.4em}
-@media(max-width:720px){header>div{padding:10px 12px;gap:8px}.brand{display:none}h1{font-size:19px}header nav{gap:8px;font-size:13px}main{padding:16px 12px 32px}.panel{padding:20px 16px}}
-</style></head><body><header><div><div class="brand-block"><span class="brand">LUX GARAGE</span><h1>Ads manager</h1></div><nav><a href="/">Conversations</a><button class="quiet" id="logout">Sign out</button></nav></div></header><main><div id="error" role="alert"></div><section class="panel" aria-label="Ads dashboard"><div class="empty"><h2>No campaigns yet</h2><p>Google and Meta ads for Lux Garage will appear here. Nothing is published from this page until it is reviewed in GoHighLevel.</p></div></section></main><script>
+main{flex:1;padding:20px 20px 40px;max-width:1100px;width:100%;margin:0 auto}.lede{color:var(--muted);max-width:42em;margin:0 0 18px}
+.funnel-wrap{margin:0 0 22px}.funnel-wrap h2{font-size:16px;margin-bottom:6px}.funnel{list-style:none;margin:0;padding:0;display:flex;align-items:stretch}.funnel li{flex:1;min-width:0;background:#fff;border:1px solid var(--line);padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:8px}.funnel li+li{border-left:0;position:relative}.funnel li+li:before{content:"→";position:absolute;left:-.55em;top:50%;transform:translateY(-50%);color:var(--muted);font-size:14px;background:#f2f5f3;padding:0 2px}.funnel li:first-child{border-radius:12px 0 0 12px}.funnel li:last-child{border-radius:0 12px 12px 0}.funnel .label{font-size:13px;font-weight:650;color:var(--muted);overflow-wrap:anywhere}.funnel strong{font-size:26px;letter-spacing:-.7px;line-height:1.15;font-weight:650}
+.channels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.card{display:flex;flex-direction:column;gap:6px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:18px;text-decoration:none;color:inherit;min-height:108px}.card:hover{background:#eaf3ed;border-color:#c5d9cc}.card h2{font-size:18px}.card p{margin:0;color:var(--muted);font-size:14px}.card .go{margin-top:auto;padding-top:10px;font-size:13px;font-weight:650;color:var(--accent)}
+.back-link{display:inline-block;margin-bottom:14px;font-size:14px;font-weight:650}.channel-note{max-width:40em}#error{color:#9b3623;white-space:pre-wrap}#error:empty{display:none}
+@media(max-width:720px){header>div{padding:10px 12px;gap:8px}.brand{display:none}h1{font-size:19px}header nav{gap:8px;font-size:13px}header nav a{max-width:115px;line-height:1.2}header nav button{font-size:13px;min-height:32px;padding:5px}main{padding:16px 12px 32px}.funnel{flex-wrap:wrap;gap:8px}.funnel li{flex:1 1 calc(50% - 8px);border-radius:12px;border:1px solid var(--line)}.funnel li+li{border-left:1px solid var(--line)}.funnel li+li:before{display:none}.funnel strong{font-size:22px}.channels{grid-template-columns:1fr}.card{min-height:44px;padding:16px}}
+</style></head><body><header><div><div class="brand-block"><span class="brand">LUX GARAGE</span><h1 id="pageTitle">Ads tracking</h1></div><nav><a href="/">Conversations</a><button class="quiet" id="logout">Sign out</button></nav></div></header><main>
+<div id="error" role="alert"></div>
+<section id="overview">
+<p class="lede">Spend, inquiries, bookings, and paid jobs by channel. Missing sources show — so they are never mistaken for zero.</p>
+<section class="funnel-wrap" aria-labelledby="funnelHeading">
+<h2 id="funnelHeading">Funnel</h2>
+<ol class="funnel">
+<li><span class="label">Ad spend</span><strong aria-label="Unavailable">—</strong></li>
+<li><span class="label">Inquiries</span><strong aria-label="Unavailable">—</strong></li>
+<li><span class="label">Confirmed service bookings</span><strong aria-label="Unavailable">—</strong></li>
+<li><span class="label">Paid jobs</span><strong aria-label="Unavailable">—</strong></li>
+</ol>
+</section>
+<nav class="channels" aria-label="Ad channels">
+<a class="card" href="/ads/google"><h2>Google Ads</h2><p>Search campaigns for Lux Garage services.</p><span class="go">Open Google Ads</span></a>
+<a class="card" href="/ads/meta"><h2>Meta Ads</h2><p>Facebook and Instagram campaigns.</p><span class="go">Open Meta Ads</span></a>
+<a class="card" href="/ads/yelp"><h2>Yelp Ads</h2><p>Ads that run on Yelp.</p><span class="go">Open Yelp Ads</span></a>
+</nav>
+</section>
+<section id="channel" hidden>
+<a class="back-link" href="/ads">Ads overview</a>
+<h2 id="channelHeading">Channel</h2>
+<p id="channelBlurb" class="muted channel-note"></p>
+<p class="muted channel-note">Tracking for this channel is not connected yet. Figures stay as — until a source is wired.</p>
+</section>
+</main><script>
 const $=s=>document.querySelector(s);
+const CHANNELS={
+ '/ads/google':{title:'Google Ads',blurb:'Google Search and related campaigns for Lux Garage.'},
+ '/ads/meta':{title:'Meta Ads',blurb:'Facebook and Instagram campaigns for Lux Garage.'},
+ '/ads/yelp':{title:'Yelp Ads',blurb:'Ads that run on Yelp for Lux Garage.'}
+};
+const channel=CHANNELS[location.pathname];
+if(channel){
+ document.title=channel.title+' · Lux Garage';
+ $('#pageTitle').textContent=channel.title;
+ $('#channelHeading').textContent=channel.title;
+ $('#channelBlurb').textContent=channel.blurb;
+ $('#overview').hidden=true;
+ $('#channel').hidden=false;
+}
 async function api(path,body){const r=await fetch(path,{...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),cache:'no-store'});if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname+location.search);throw Error('Please sign in.')}const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to complete this action.');return d}
 $('#logout').onclick=async()=>{try{await api('/api/logout',{});location.href='/login'}catch(e){$('#error').textContent=e.message}};
 </script></body></html>
