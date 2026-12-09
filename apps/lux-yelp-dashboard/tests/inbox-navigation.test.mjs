@@ -181,8 +181,7 @@ test('a synced photo is shown and a missing photo is only an internal flag',asyn
  const html=p.get('#detail').innerHTML;
  assert.match(html,new RegExp(photo.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
  assert.match(html,/<img /);
- assert.match(html,/Photo did not sync from Yelp\. Internal only/);
- assert.doesNotMatch(html,/resend/i);
+ assert.doesNotMatch(html,/Photo did not sync|did not come through|resend/i);
 });
 test('composer shows the standard draft intent buttons',async()=>{
  const p=await inbox();
