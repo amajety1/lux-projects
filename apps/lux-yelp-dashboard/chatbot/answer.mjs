@@ -1,5 +1,6 @@
 import { attachCitations, pricingPrompt } from './context.mjs';
 import { asksToResendPhoto, yelpImageUrl } from '../lib/chat-messages.mjs';
+import { asksJobDuration, defersJobDuration } from '../lib/job-duration.mjs';
 
 function parseJson(raw) {
  const text = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -71,11 +72,16 @@ export async function answerQuestion({ messages, notes, complete }) {
   reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
   if (asksToBook(reply)) reply = withoutBookingAsk(reply);
  }
- if (reply && latest.role === 'user' && !intakeForm(customerText) && !/[?]/.test(reply) && !/\$\s*\d/.test(reply)) {
+ if (reply && latest.role === 'user' && !asksJobDuration(customerText) && !intakeForm(customerText) && !/[?]/.test(reply) && !/\$\s*\d/.test(reply)) {
   raw = await complete([...sent, { role: 'assistant', content: JSON.stringify(parsed) }, { role: 'user', content: 'Rewrite the reply as the same JSON. If this reply only acknowledges a settled service choice, and the customer is not asking a question or saying they are not ready, add one short question about what day works in that same reply. Use we, not I. For PPF or vinyl, ask about a consultation. If they already named a day, a part of a day, a weekend, or the soonest opening, do not ask for a day. If a service option is still unknown, ask about that instead of a day. Do not repeat the vehicle, price, coverage, or contact details. Do not say a visit is booked.' }]);
   parsed = parseJson(raw);
   reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
   if (unresolvedChoice(reply) && asksToBook(reply) && !wantsVisit(customerText)) reply = withoutBookingAsk(reply);
+ }
+ if (reply && asksJobDuration(customerText) && defersJobDuration(reply)) {
+  raw = await complete([...sent, { role: 'assistant', content: raw }, { role: 'user', content: 'Rewrite the reply as the same JSON. They asked how long the work takes. Answer with the duration range for the service and scope already discussed. These ranges already include extra allowance. Do not add another buffer, and do not promise a finish or pickup time. Do not say you will check with the installer or get back to them. Say we, not I.' }]);
+  parsed = parseJson(raw);
+  reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
  }
  const missingPhoto = messages.some(message => message.photoMissing);
  if (reply && missingPhoto && asksToResendPhoto(reply)) {

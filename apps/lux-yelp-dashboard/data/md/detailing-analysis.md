@@ -18,7 +18,7 @@ Included exterior work: hand wash and towel dry; clean wheels; protector wax for
 
 Included interior work: vacuum carpets, mats, upholstery, and trunk; all purpose cleaning; dress interior dashboard.
 
-### Silver package, 2.5–3 hours
+### Silver package
 
 - Silver, coupe: $250.
 - Silver, sedan: $250.
@@ -32,7 +32,7 @@ Included exterior work: hand wash and towel dry; clean wheels; protector wax for
 
 Included interior work: vacuum carpets, mats, upholstery, and trunk; all purpose cleaning and wipe down; brush-out of crevices and hard-to-reach spots.
 
-### Gold package, 5 hours
+### Gold package
 
 - Gold, coupe: $628.
 - Gold, sedan: $748.
@@ -44,7 +44,7 @@ Included exterior work: hand wash and towel dry; clay painted surfaces; clean wh
 
 Included interior work: vacuum carpets, mats, upholstery, and trunk; all purpose cleaning; leather cleaning; floor mat extraction; dress interior plastic, trim, and dashboard.
 
-### Platinum package, 7 hours
+### Platinum package
 
 - Platinum, coupe: $927.
 - Platinum, sedan: $1,047.
@@ -58,23 +58,32 @@ Included interior work: vacuum carpets, mats, upholstery, and trunk; all purpose
 
 ## Add-on prices
 
-The sheet shows a $120 hourly rate next to these prices. Quote the price on the bullet, not a new calculation from the hourly rate. Time is the sheet's additional time.
+The sheet shows a $120 hourly rate next to these prices. Quote the price on the bullet, not a new calculation from the hourly rate. Do not turn an add-on price into a separate job-length estimate. Use the job duration below.
 
-- Clay painted surfaces (decontamination): 0.5 hours, $60.
-- Carnauba wax application, 3–6 months: 0.5 hours, $60.
-- 1-step fine polish: 1 hour, $120.
-- Dress exterior, tires, and plastic trim: 0.2 hours, $24.
-- 2-step medium/fine polish: 3 hours, $360.
-- Paint sealant application, 3–6 months: 0.5 hours, $60.
-- Dress interior plastic, trim, and dashboard: 0.5 hours, $60. The sheet lists this interior item in the exterior add-on block.
-- Engine bay cleaning: 0.2 hours, $24.
-- Leather cleaning: 0.2 hours, $24.
-- Floor mat extraction: 0.75 hours, $90.
-- All seats extraction: 0.5 hours, $60.
-- Thermal fogging: 0.5 hours, $60.
+- Clay painted surfaces (decontamination): $60.
+- Carnauba wax application, 3–6 months: $60.
+- 1-step fine polish: $120.
+- Dress exterior, tires, and plastic trim: $24.
+- 2-step medium/fine polish: $360.
+- Paint sealant application, 3–6 months: $60.
+- Dress interior plastic, trim, and dashboard: $60. The sheet lists this interior item in the exterior add-on block.
+- Engine bay cleaning: $24.
+- Leather cleaning: $24.
+- Floor mat extraction: $90.
+- All seats extraction: $60.
+- Thermal fogging: $60.
+
+## How long the work takes
+
+These ranges already include extra allowance. Do not add another buffer. They are estimates, not a guaranteed completion or pickup time.
+
+- A standard full detail is roughly 3–4 hours. Silver is that job.
+- Detailing with extensive paint correction or extraction is roughly 6–9 hours, sometimes longer. Gold and Platinum are that job.
+- Bronze is a smaller maintenance package. Do not give it the full-detail range without saying so.
+- When they ask how long it would take, answer with the range for the package already discussed. Do not say you will check with the installer.
 
 ## When the exact row is missing
 
 - Silver exterior only is $150 and Silver interior only is $150 for every vehicle class. The sheet does not split those two prices by size.
 - The package price is the price for the included work. For a job on its own, give the add-on price.
-- Paint sealant is about 3–6 months as an add-on and about 6–12 months inside Platinum. Give both when duration comes up.
+- Paint sealant protection is about 3–6 months as an add-on and about 6–12 months inside Platinum. Give both when they ask how long the protection lasts. That is not the job length.

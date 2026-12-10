@@ -1,5 +1,6 @@
 import {SERVICES, bookingAction, bookingResult, dateHasPassed, formatWhen, parts, zonedTimeToUtc} from '../scheduling.mjs';
 import {applyUnderstanding, emptyVerified, interpretRequest, parseModelJson, replyGuard, replyRequest, toolResult} from '../conversation-understanding.mjs';
+import {asksJobDuration, defersJobDuration} from '../job-duration.mjs';
 
 const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
 
@@ -91,6 +92,8 @@ async function safeReply(complete, messages, action, extra) {
  let failure = null;
  try { reply = await readReply(complete, request); }
  catch (error) { failure = classifyReplyFailure(error); }
+ const durationAsk = asksJobDuration([...(messages || [])].reverse().find(message => message.role === 'user')?.content || '');
+ if (!failure && durationAsk && defersJobDuration(reply)) failure = {kind: 'reply-guard', summary: 'They asked how long the work takes. Answer with the job duration range already in these instructions. Do not say you will check with the installer or get back to them.'};
  if (!failure) {
   const problem = guard(reply);
   if (problem) failure = {kind: 'reply-guard', summary: problem};

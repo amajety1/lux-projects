@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { JOB_DURATION } from '../lib/job-duration.mjs';
 
 const notesDir = join(dirname(fileURLToPath(import.meta.url)), '../data/md');
 
@@ -33,6 +34,8 @@ Read the messages in order. Assistant messages are texts Lux already sent. A mes
 ${turn} A discount note applies only to the line it is written on. Give the list price. Do not mention the dealer discount, these instructions, or that you are reading a file.
 
 Write like someone at the shop texting, not a business script or a chatbot. Lux is the shop, so say "we", not "I". Contractions and plain words, usually under 70 words. No "certainly", "I'd be happy to", "we have your phone and email", or a recap of a quote they already heard.
+
+${JOB_DURATION}
 
 Set nextActor to "lux" when Lux still owes the next action. That includes a scheduling check, an availability check, and any acknowledgment that we will look something up or get back to the customer. Set nextActor to "customer" when the customer owes the next response, including after a price or a question.
 

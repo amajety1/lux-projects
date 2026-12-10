@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {replyGuard, replyRequest} from '../lib/conversation-understanding.mjs';
-import {pricingPrompt} from '../chatbot/context.mjs';
+import {loadPricingNotes, pricingPrompt} from '../chatbot/context.mjs';
+import {answerQuestion} from '../chatbot/answer.mjs';
 import {fallbackReply, handleCustomerTurn} from '../lib/yelp-agent/customer-turn.mjs';
 
 const quoteFacts = /\$449|civic|puremax|sunroof|side windows|phone number and email|we have your phone/i;
@@ -21,6 +22,17 @@ test('the schedule prompt answers the latest message in the shop voice', () => {
  assert.match(prompt, /no appointment was booked/i);
  assert.match(prompt, /You're booked for a consultation Saturday at 2:30/);
  assert.match(prompt, /Do not say this Yelp chat is the confirmation/);
+ assert.match(prompt, /We'd allow around 2–5 hours, depending on the windows and film/);
+ assert.match(prompt, /roughly 3–4 hours/);
+ assert.match(prompt, /roughly 6–9 hours, sometimes longer/);
+ assert.match(prompt, /roughly 2–5 days/);
+ assert.match(prompt, /roughly 2–3 days/);
+ assert.match(prompt, /roughly 7–11 days/);
+ assert.match(prompt, /roughly 5–8 days/);
+ assert.match(prompt, /roughly 4–6 hours/);
+ assert.match(prompt, /roughly 45–75 minutes/);
+ assert.match(prompt, /Do not say you will check with the installer/);
+ assert.match(prompt, /Do not add another buffer/);
 });
 
 test('a later price reply does not recap, and it uses we', () => {
@@ -98,4 +110,65 @@ test('a grounded conversational reply is kept, and a booking claim without an id
  assert.match(replyGuard("You're booked for Wednesday.", {}), /appointment id/);
  const kept = replyGuard(`We can do ${clocks.join(', ')}. We have your phone number and email. The total is $449 for the Civic.`, {availability: {kind: 'openings', openings}});
  assert.equal(kept, '');
+});
+
+test('a how-long question uses the tint range and does not defer to an installer', async () => {
+ const notes = loadPricingNotes();
+ const tint = notes.find(note => note.file === 'tint-analysis.md').text;
+ const detailing = notes.find(note => note.file === 'detailing-analysis.md').text;
+ const ceramic = notes.find(note => note.file === 'ceramic-coating-analysis.md').text;
+ const wrap = notes.find(note => note.file === 'wrap-and-ppf-analysis.md').text;
+ const tuning = notes.find(note => note.file === 'tuning-analysis.md').text;
+ assert.match(tint, /roughly 2–5 hours, depending on coverage and film/);
+ assert.doesNotMatch(tint, /takes about 1 hour/);
+ assert.match(detailing, /roughly 3–4 hours/);
+ assert.match(detailing, /roughly 6–9 hours, sometimes longer/);
+ assert.doesNotMatch(detailing, /2\.5–3 hours|Gold package, 5 hours|Platinum package, 7 hours/);
+ assert.match(ceramic, /roughly 2–5 days/);
+ assert.doesNotMatch(ceramic, /12 hours to cure/);
+ assert.match(wrap, /roughly 2–3 days/);
+ assert.match(wrap, /roughly 7–11 days/);
+ assert.match(wrap, /roughly 5–8 days/);
+ assert.match(wrap, /roughly 45–75 minutes/);
+ assert.doesNotMatch(wrap, /5–7 days|7 business days|1–2 days/);
+ assert.match(tuning, /roughly 4–6 hours/);
+ const prompt = pricingPrompt(notes);
+ assert.match(prompt, /We'd allow around 2–5 hours, depending on the windows and film/);
+ const messages = [
+  {role: 'user', content: 'How much for two front windows?'},
+  {role: 'assistant', content: 'Two fronts are MEGAMAX at $149.'},
+  {role: 'user', content: 'MEGAMAX'},
+  {role: 'assistant', content: 'Monday we can do drop-offs from 9am through 2:30pm.'},
+  {role: 'user', content: 'How long would it roughly take?'},
+ ];
+ let quoteCalls = 0;
+ const quoted = await answerQuestion({
+  messages,
+  notes,
+  complete: async () => {
+   quoteCalls += 1;
+   if (quoteCalls === 1) return JSON.stringify({reply: "We'll check with the installer and get back to you with a rough time estimate.", citations: []});
+   return JSON.stringify({reply: "We'd allow around 2–5 hours, depending on the windows and film.", citations: []});
+  },
+ });
+ assert.equal(quoteCalls, 2);
+ assert.match(quoted.reply, /2–5 hours/);
+ assert.doesNotMatch(quoted.reply, /check with the installer|get back to you/i);
+ let scheduleCalls = 0;
+ const scheduled = await handleCustomerTurn({
+  messages,
+  now: new Date('2026-12-08T15:00:00.000Z'),
+  verified: {service: 'tint', phone: '', email: '', offers: []},
+  resolveContact: async () => ({contact: null}),
+  complete: async sent => {
+   const system = String(sent[0]?.content || '');
+   if (system.includes('LUX_INTERPRET_V1')) return JSON.stringify({scheduling: true, availability: {intent: 'none', service: 'tint'}});
+   scheduleCalls += 1;
+   if (scheduleCalls === 1) return JSON.stringify({reply: "We'll check with the installer and get back to you with a rough time estimate."});
+   return JSON.stringify({reply: "We'd allow around 2–5 hours, depending on the windows and film."});
+  },
+ });
+ assert.equal(scheduleCalls, 2);
+ assert.match(scheduled.result.candidate.reply, /2–5 hours/);
+ assert.doesNotMatch(scheduled.result.candidate.reply, /check with the installer|get back to you/i);
 });

@@ -14,7 +14,7 @@ These are descriptions, not prices.
 - Paint correction means wet-sanding, cutting, buffing, and polishing. It is not guaranteed to repair all scratches. It tones them down.
 - Mobile service is not offered.
 - In-person estimates are available.
-- The coating usually takes 12 hours to cure fully. The vehicle should stay overnight.
+- Ceramic coating, including preparation and curing, is roughly 2–5 days. That range already includes extra allowance. Do not add another buffer. It is an estimate, not a guaranteed completion or pickup time. When they ask how long it would take, answer with this range. Do not say you will check with the installer.
 
 ## Prices
 

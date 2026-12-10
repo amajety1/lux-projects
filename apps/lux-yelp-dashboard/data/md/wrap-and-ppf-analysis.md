@@ -86,9 +86,13 @@ Chrome delete wraps chrome or silver trim, usually in gloss or satin black.
 
 These are sheet claims, not prices.
 
-- A vinyl wrap takes about 5–7 days.
-- A PPF job takes about 7 business days.
-- A full front takes about 1–2 days.
+- Full-front PPF is roughly 2–3 days.
+- Full-car PPF is roughly 7–11 days.
+- A full vinyl wrap is roughly 5–8 days.
+- These ranges already include extra allowance. Do not add another buffer. They are estimates, not a guaranteed completion or pickup time.
+- Use the scope already discussed. Do not give the full-car or full-wrap range for a partial panel, a roof, or a chrome delete without saying that range is for the larger job.
+- A consultation visit is roughly 45–75 minutes. That visit is separate from installation time.
+- When they ask how long it would take, answer with the matching range. Do not say you will check with the installer.
 - Vinyl brands named: 3M, KPMF, Avery Dennison. The sheet lists a 5-year warranty.
 - The sheet also says vinyl lasts a minimum of 2 years, depending on the brand.
 - The sheet also says 3M and Avery Dennison last a minimum of 5 years. That warranty covers peeling, bubbling, and discoloration.

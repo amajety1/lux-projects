@@ -57,10 +57,18 @@ Give the exact price when a bullet names that film and scope. When the vehicle o
 
 ### Tint removal
 
-- Tint removal takes about 1 hour. This is a time note, not a price.
 - Tint removal, full car except windshield: $150.
 - Tint removal, 2 fronts: $50.
 - Tint removal, front or back windshield: $100.
+- Tint removal is priced separately from installation. This file does not give a removal duration. Do not use the installation time below as the removal time.
+
+## How long the work takes
+
+These ranges already include extra allowance. Do not add another buffer. They are estimates, not a guaranteed completion or pickup time.
+
+- Window tint installation is roughly 2–5 hours, depending on coverage and film.
+- Use the windows already discussed. Two front windows are still this range. Say it depends on the windows and film. Do not answer a two-front job with a full-car time as if it were the same job.
+- When they ask how long it would take, answer with this range. Do not say you will check with the installer.
 
 ## Claims from the sheet
 
