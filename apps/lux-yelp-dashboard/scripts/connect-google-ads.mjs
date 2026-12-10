@@ -8,10 +8,10 @@ import {googleAdsCurrency} from '../lib/google-ads.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dashboard = 'https://lux-yelp-dashboard.aniketmaj21.workers.dev/ads/google';
-const redirect = 'http://127.0.0.1:8080';
 const checkOnly = process.argv[2] === '--check';
 const setup = process.argv[2] === '--dashboard';
-const [clientFile, id] = process.argv.slice(checkOnly || setup ? 3 : 2);
+const copyToken = process.argv[2] === '--copy-refresh-token';
+const [clientFile, id] = process.argv.slice(checkOnly || setup || copyToken ? 3 : 2);
 const secretsFile = clientFile || `${process.env.HOME}/Desktop/google-ads-client.json`;
 const normalize = input => input.replace(/[-\s]/g, '');
 const valid = value => /^\d{10}$/.test(value);
@@ -61,13 +61,10 @@ async function connect(installed, customerId, refreshToken) {
 async function authorize(installed, customerId) {
  const state = randomBytes(32).toString('hex');
  const verifier = randomBytes(32).toString('base64url');
- const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
- auth.search = new URLSearchParams({
-  client_id: installed.client_id, redirect_uri: redirect, response_type: 'code',
-  scope: 'https://www.googleapis.com/auth/adwords', access_type: 'offline', prompt: 'consent', state,
-  code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
- });
+ const scope = 'https://www.googleapis.com/auth/adwords';
  await new Promise((resolve, reject) => {
+  const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  let redirect;
   let submitted = !setup;
   let used = false;
   const server = createServer(async (req, res) => {
@@ -82,7 +79,7 @@ async function authorize(installed, customerId) {
    try {
     const url = new URL(req.url, redirect);
     if (setup && url.pathname === '/connect/' + state && !submitted) {
-     const form = '<p>Use the customer ID shown in the Lux Garage Google Ads account. After you approve Google access, this setup will save the connection to the Lux dashboard in Cloudflare.</p>' +
+     const form = '<p>Cloudflare access confirmed. Next, choose the Google account that manages Lux Garage ads. It can be different from your Cloudflare login.</p>' +
       '<form method="post"><label for="customer">Google Ads customer ID</label><input id="customer" name="customer" required inputmode="numeric" autocomplete="off" maxlength="16" placeholder="123-456-7890" autofocus><button>Continue with Google</button></form>';
      if (req.method === 'GET') return res.end(page('Connect Google Ads', form));
      if (req.method !== 'POST' || req.headers.origin !== redirect || !req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) {
@@ -116,7 +113,18 @@ async function authorize(installed, customerId) {
      }),
     });
     const token = await response.json();
-    if (!response.ok || !token.refresh_token) throw Error('Google did not grant offline access. Approve the consent screen again.');
+    if (!response.ok || typeof token.refresh_token !== 'string' || !token.refresh_token ||
+        (token.scope && !token.scope.split(/\s+/).includes(scope))) {
+     throw Error('Google did not grant offline access. Approve the consent screen again.');
+    }
+    if (copyToken) {
+     // Keep the token out of process arguments, browser content, logs and files.
+     const copied = spawnSync('/usr/bin/pbcopy', [], {input: token.refresh_token, timeout: 5000});
+     if (copied.status !== 0) throw Error('Could not copy the refresh token to the Mac clipboard.');
+     res.end(page('Refresh token copied', '<p>Paste with ⌘V into the <strong>Value</strong> for <strong>GOOGLE_ADS_REFRESH_TOKEN</strong> in Cloudflare. Check <strong>Secret</strong>, then deploy.</p><p>After pasting, copy some ordinary text to replace the token on your clipboard.</p>'));
+     resolve();
+     return;
+    }
     await connect(installed, customerId, token.refresh_token);
     if (checkOnly) res.end('Return to Terminal to see the result. You may close this window.');
     else res.writeHead(303, {Location:dashboard}).end();
@@ -124,7 +132,9 @@ async function authorize(installed, customerId) {
    } catch (error) {
     clearTimeout(timeout);
     if (server.listening) server.close();
-    const message = error.message.startsWith('Cloudflare could not') ? error.message :
+    const message = copyToken ? (error.message.startsWith('Could not copy') ? 'Your Mac could not copy the token. Try again.' :
+     'No token was copied. Reopen the launcher, choose the Google Ads account and approve access.') :
+     error.message.startsWith('Cloudflare could not') ? error.message :
      'Check that the selected Google account can access this customer ID, then try again.';
     res.writeHead(502).end(page('Connection failed', '<p>' + message + '</p>'));
     reject(error);
@@ -138,7 +148,13 @@ async function authorize(installed, customerId) {
    clearTimeout(timeout);
    reject(error);
   });
-  server.listen(8080, '127.0.0.1', () => {
+  server.listen(copyToken ? 0 : 8080, '127.0.0.1', () => {
+   redirect = 'http://127.0.0.1:' + server.address().port;
+   auth.search = new URLSearchParams({
+    client_id: installed.client_id, redirect_uri: redirect, response_type: 'code',
+    scope, access_type: 'offline', prompt: 'select_account consent', state,
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+   });
    const url = setup ? redirect + '/connect/' + state : auth.href;
    if (checkOnly || spawnSync('open', [url]).status !== 0) console.log('Open this link to connect Google Ads:\n' + url);
   });
@@ -156,12 +172,13 @@ async function main() {
   }
  }
  const customerId = normalize(input);
- if (!setup && !valid(customerId)) throw Error('Enter the 10-digit Google Ads customer ID for Lux Garage.');
+ if (!setup && !copyToken && !valid(customerId)) throw Error('Enter the 10-digit Google Ads customer ID for Lux Garage.');
  let installed;
  try { installed = JSON.parse(readFileSync(secretsFile, 'utf8')).installed; } catch {
   throw Error('Could not read the Google Ads client file. Check ' + secretsFile);
  }
  if (!installed?.client_id || !installed?.client_secret) throw Error('Use a Google desktop OAuth client file.');
+ if (copyToken) console.log('Choose the Google account that manages Lux Garage ads. Approval will copy the refresh token to your clipboard.');
  if (setup) {
   console.log('Checking Cloudflare access. If prompted, sign in to Cloudflare first. Google Ads setup will open next.');
   wrangler('list');
