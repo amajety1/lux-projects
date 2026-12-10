@@ -37,10 +37,10 @@ test('the overview lists Google, Meta, then Yelp and never treats missing data a
  assert.match(page, /@media\(max-width:720px\)/);
 });
 
-function render(pathname) {
+function render(pathname, fetch) {
  const nodes = new Map();
  const element = (id, extra = {}) => {
-  const node = {id, hidden: false, textContent: '', onclick: null, ...extra};
+  const node = {id, hidden: false, textContent: '', onclick: null, dataset: {}, setAttribute(key, value){this[key]=value}, ...extra};
   nodes.set('#' + id, node);
   return node;
  };
@@ -49,16 +49,18 @@ function render(pathname) {
  const pageTitle = element('pageTitle', {textContent: 'Ads tracking'});
  const heading = element('channelHeading');
  const blurb = element('channelBlurb');
- const error = element('error');
+ element('error');
+ for (const id of ['adSpend','spendNote','googleSummary','channelPending','googleStatus','accountCurrency','channelSpend','googleNote','refreshGoogle']) element(id);
+ element('googleAccount', {hidden: true});
  element('logout');
  const document = {
   title: 'Ads tracking · Lux Garage',
   querySelector(sel) { return nodes.get(sel.startsWith('#') ? sel : '#' + sel) || null; },
  };
- const context = {document, location: {pathname, search: ''}};
+ const context = {document, location: {pathname, search: ''}, fetch};
  vm.createContext(context);
  vm.runInContext(script, context);
- return {document, pageTitle, heading, overview, channel, blurb};
+ return {document, pageTitle, heading, overview, channel, blurb, get: document.querySelector};
 }
 
 test('channel routes show a heading and return to the overview', () => {
@@ -74,4 +76,54 @@ test('channel routes show a heading and return to the overview', () => {
  assert.equal(home.pageTitle.textContent, 'Ads tracking');
  assert.equal(home.overview.hidden, false);
  assert.equal(home.channel.hidden, true);
+});
+
+test('the Google page shows live currency, can refresh, and preserves currency if spend fails', async () => {
+ const reports = [
+  {available:false,reason:'not-configured'},
+  {available:true,currency:'USD',amount:0},
+  {available:false,reason:'spend-unavailable',currency:'CAD'},
+  {available:false,reason:'authorization-failed'},
+ ];
+ const view=render('/ads/google', async (path, options) => {
+  assert.equal(path,'/api/ads-report');
+  assert.equal(options.cache,'no-store');
+  return Response.json({google:reports.shift()});
+ });
+ const {get}=view;
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(get('googleAccount').hidden,false);
+ assert.equal(get('channelPending').hidden,true);
+ assert.equal(get('googleStatus').textContent,'Setup required');
+ assert.equal(get('accountCurrency').textContent,'—');
+ assert.match(get('googleNote').textContent,/Connect-Google-Ads.command/);
+ await get('refreshGoogle').onclick();
+ assert.equal(get('googleStatus').textContent,'Connected');
+ assert.equal(get('accountCurrency').textContent,'USD');
+ assert.equal(get('channelSpend').textContent,'$0.00');
+ assert.equal(get('googleNote').hidden,true);
+ await get('refreshGoogle').onclick();
+ assert.equal(get('accountCurrency').textContent,'CAD');
+ assert.equal(get('googleStatus').textContent,'Connected');
+ assert.equal(get('channelSpend').textContent,'—');
+ assert.match(get('googleNote').textContent,/Spend is temporarily unavailable/);
+ await get('refreshGoogle').onclick();
+ assert.equal(get('googleStatus').textContent,'Reconnect Google Ads');
+ assert.equal(get('accountCurrency').textContent,'—');
+ assert.equal(get('refreshGoogle').disabled,false);
+});
+
+test('overview shows the account currency and unrelated channels skip Google requests', async () => {
+ let calls=0;
+ const fetch = async () => {
+  calls++;
+  return Response.json({google:{available:true,amount:54.32,currency:'USD'}});
+ };
+ const {get}=render('/ads',fetch);
+ render('/ads/meta',fetch);
+ render('/ads/yelp',fetch);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls,1);
+ assert.equal(get('adSpend').textContent,'$54.32');
+ assert.match(get('googleSummary').textContent,/Connected · Account currency USD/);
 });

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {amountFromMicros, googleAdsSpend, sumCostMicros} from '../lib/google-ads.mjs';
+import {amountFromMicros, googleAdsCurrency, googleAdsSpend, sumCostMicros} from '../lib/google-ads.mjs';
 
 const env = {
  GOOGLE_ADS_CLIENT_ID: 'client',
@@ -12,6 +12,33 @@ const env = {
 function ok(body) {
  return {ok: true, status: 200, json: async () => body};
 }
+
+test('the connection check refreshes the token and reads only the selected account currency', async () => {
+ const calls = [];
+ const currency = await googleAdsCurrency(env, async (url, init) => {
+  calls.push(url);
+  if (url === 'https://oauth2.googleapis.com/token') {
+   assert.equal(init.body.get('refresh_token'), 'refresh');
+   return ok({access_token: 'test-token'});
+  }
+  assert.equal(init.headers.Authorization, 'Bearer test-token');
+  assert.deepEqual(JSON.parse(init.body), {query: 'SELECT customer.currency_code FROM customer'});
+  return ok({results: [{customer: {currencyCode: 'CAD'}}]});
+ });
+ assert.equal(currency, 'CAD');
+ assert.deepEqual(calls, [
+  'https://oauth2.googleapis.com/token',
+  'https://googleads.googleapis.com/v26/customers/1234567890/googleAds:search',
+ ]);
+});
+
+test('the connection check reports an access error without printing the Google response', async () => {
+ const failure = {errorCode: {authorizationError: 'USER_PERMISSION_DENIED'}, message: 'private details'};
+ await assert.rejects(googleAdsCurrency(env, async url => {
+  if (url.includes('oauth2')) return ok({access_token: 'test-token'});
+  return {ok: false, status: 403, json: async () => ({error: {details: [{errors: [failure]}]}})};
+ }), {message: 'Google Ads search failed (HTTP 403 USER_PERMISSION_DENIED)'});
+});
 
 test('cost micros add up and round to cents', () => {
  assert.equal(sumCostMicros([{metrics: {costMicros: '2500000'}}, {metrics: {costMicros: '500000'}}]), 3000000n);
@@ -81,4 +108,26 @@ test('a Google error is unavailable rather than zero', async () => {
  });
  assert.deepEqual(result, {available: false, reason: 'request-failed'});
  assert.equal(JSON.stringify(result).includes('secret-detail'), false);
+});
+
+test('a failed spend request keeps the verified currency and no credentials', async () => {
+ const result = await googleAdsSpend(env, async (url, init) => {
+  if (url.includes('oauth2')) return ok({access_token: 'private-token'});
+  if (JSON.parse(init.body).query.includes('currency_code')) return ok({results:[{customer:{currencyCode:'USD'}}]});
+  return {ok:false, status:500, json:async()=>({error:{message:'private-message'}})};
+ });
+ assert.deepEqual(result, {available:false, reason:'spend-unavailable', currency:'USD'});
+});
+
+test('an invalid grant and a denied account require different fixes', async () => {
+ const result = await googleAdsSpend(env, async () => ({
+  ok:false, status:400, json:async()=>({error:'invalid_grant',error_description:'private-message'}),
+ }));
+ assert.deepEqual(result, {available:false, reason:'authorization-failed'});
+ const denied = await googleAdsSpend(env, async url => {
+  if (url.includes('oauth2')) return ok({access_token:'private-token'});
+  const failure = {errorCode:{authorizationError:'USER_PERMISSION_DENIED'}};
+  return {ok:false, status:403, json:async()=>({error:{details:[{errors:[failure]}]}})};
+ });
+ assert.deepEqual(denied, {available:false,reason:'account-denied'});
 });
