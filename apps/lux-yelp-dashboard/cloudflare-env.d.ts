@@ -9,5 +9,9 @@ declare namespace Cloudflare {
     YELP_REPLY_MODE?: string;
     YELP_INBOUND_CONNECTED?: string;
     APP_ORIGIN?: string;
+    GOOGLE_ADS_CLIENT_ID?: string;
+    GOOGLE_ADS_CLIENT_SECRET?: string;
+    GOOGLE_ADS_REFRESH_TOKEN?: string;
+    GOOGLE_ADS_CUSTOMER_ID?: string;
   }
 }

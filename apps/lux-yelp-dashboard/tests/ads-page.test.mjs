@@ -32,6 +32,8 @@ test('the overview lists Google, Meta, then Yelp and never treats missing data a
  assert.equal([...funnel.matchAll(/<strong[^>]*>—<\/strong>/g)].length, 4);
  assert.doesNotMatch(funnel, />0</);
  assert.match(page, /href="\/ads">Ads overview/);
+ assert.match(page, /\/api\/ads-report/);
+ assert.match(page, /Google Ads · last 30 days/);
  assert.match(page, /@media\(max-width:720px\)/);
 });
 

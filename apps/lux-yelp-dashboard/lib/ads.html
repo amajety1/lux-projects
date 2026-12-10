@@ -14,7 +14,7 @@ main{flex:1;padding:20px 20px 40px;max-width:1100px;width:100%;margin:0 auto}.le
 <section class="funnel-wrap" aria-labelledby="funnelHeading">
 <h2 id="funnelHeading">Funnel</h2>
 <ol class="funnel">
-<li><span class="label">Ad spend</span><strong aria-label="Unavailable">—</strong></li>
+<li><span class="label">Ad spend</span><strong id="adSpend" aria-label="Unavailable">—</strong><span id="spendNote" class="label">Not connected</span></li>
 <li><span class="label">Inquiries</span><strong aria-label="Unavailable">—</strong></li>
 <li><span class="label">Confirmed service bookings</span><strong aria-label="Unavailable">—</strong></li>
 <li><span class="label">Paid jobs</span><strong aria-label="Unavailable">—</strong></li>
@@ -30,7 +30,8 @@ main{flex:1;padding:20px 20px 40px;max-width:1100px;width:100%;margin:0 auto}.le
 <a class="back-link" href="/ads">Ads overview</a>
 <h2 id="channelHeading">Channel</h2>
 <p id="channelBlurb" class="muted channel-note"></p>
-<p class="muted channel-note">Tracking for this channel is not connected yet. Figures stay as — until a source is wired.</p>
+<p id="channelSpend" class="muted channel-note"></p>
+<p id="channelPending" class="muted channel-note">Tracking for this channel is not connected yet. Figures stay as — until a source is wired.</p>
 </section>
 </main><script>
 const $=s=>document.querySelector(s);
@@ -49,5 +50,18 @@ if(channel){
  $('#channel').hidden=false;
 }
 async function api(path,body){const r=await fetch(path,{...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),cache:'no-store'});if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname+location.search);throw Error('Please sign in.')}const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to complete this action.');return d}
+function money(amount,currency){return new Intl.NumberFormat('en-US',{style:'currency',currency}).format(amount)}
+function paintSpend(google){
+ const ready=google&&google.available===true&&Number.isFinite(google.amount)&&/^[A-Z]{3}$/.test(google.currency||'');
+ const text=ready?money(google.amount,google.currency):'—';
+ const strong=$('#adSpend');
+ if(strong){strong.textContent=text;strong.setAttribute('aria-label',ready?text+' from Google Ads, last 30 days':'Unavailable')}
+ if($('#spendNote'))$('#spendNote').textContent=ready?'Google Ads · last 30 days. Meta and Yelp are not included.':'Google Ads spend is not connected.';
+ if(location.pathname==='/ads/google'&&$('#channelSpend')){
+  $('#channelSpend').textContent=ready?'Last 30 days · '+text:'Google Ads spend is not connected yet.';
+  if($('#channelPending'))$('#channelPending').hidden=ready;
+ }
+}
+if(typeof fetch==='function')api('/api/ads-report').then(d=>paintSpend(d.google)).catch(e=>{if(e.message!=='Please sign in.')$('#error').textContent=e.message;paintSpend(null)});
 $('#logout').onclick=async()=>{try{await api('/api/logout',{});location.href='/login'}catch(e){$('#error').textContent=e.message}};
 </script></body></html>
