@@ -294,7 +294,8 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
    if(c?.identityConflicts?.some(item=>item.field==='phone'||item.field==='email')&&s.schedule&&!/was not replaced|Nothing was merged/.test(s.schedule.detail||''))s.schedule.detail+=' A different phone or email was not replaced on this customer.';
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s,{contact:!j.availabilityOnly});await store.set(key,j);await snapshot(j,s,'Preparing reply');
-   const result=turn.useDraft?await draft({messages:modelView(s.messages),pricing,complete,reviewComplete}):turn.result;j.result=result;
+   const pendingQuoteCheck=turn.quoteFirst?s.verified.pendingQuoteCheck:'';
+   const result=turn.useDraft?await draft({messages:modelView(s.messages),pricing,complete,reviewComplete,quoteFirst:turn.quoteFirst,pendingQuoteCheck}):turn.result;j.result=result;
    const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';
@@ -309,7 +310,9 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
    if(j.phase==='ready'){
     j.reply=candidate.reply;
     j.staffQuestion=cleanStaffQuestion(candidate.staffQuestion);
-    j.obligation=obligationFor({nextActor:j.staffQuestion?'lux':candidate.nextActor,handoff:!!candidate.handoff,text:candidate.reply}).obligation;
+    if(pendingQuoteCheck&&j.staffQuestion.toLowerCase()===pendingQuoteCheck.toLowerCase())j.staffQuestion='';
+    j.staffQuoteCheck=!!(turn.quoteFirst&&turn.asksPrice&&!pendingQuoteCheck&&j.staffQuestion);
+    j.obligation=obligationFor({nextActor:j.staffQuestion||pendingQuoteCheck?'lux':candidate.nextActor,handoff:!!candidate.handoff,text:candidate.reply}).obligation;
     j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
    }else{s.processedEventIds.push(e.eventId);delete s.pending;}
    await save(c,s,{contact:!j.availabilityOnly});
@@ -375,6 +378,7 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
   if(!s.processedEventIds.includes(j.eventId)){
    if(s.pending?.agentJob!==key)throw Error('Pending receipt mismatch');
    s.messages.push({role:'assistant',content:j.reply,at:now(),eventId:'reply:'+j.eventId});s.processedEventIds.push(j.eventId);delete s.pending;
+   if(j.staffQuoteCheck)s.verified.pendingQuoteCheck=j.staffQuestion;
    s.lastYelpReceipt={success:true,eventId:j.eventId,...(input.yelpMessageId?{messageId:input.yelpMessageId}:{}),agentVersion:VERSION};await save(c,s,{contact:!j.availabilityOnly});
   }
   j.phase='sent';j.sentAt=now();await store.set(key,j);await snapshot(j,s,'Replied');

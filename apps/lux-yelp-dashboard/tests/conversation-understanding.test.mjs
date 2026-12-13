@@ -99,6 +99,46 @@ test('a new broad date constraint clears outdated appointment choices', () => {
  assert.equal(result.verified.availabilityCache, null);
 });
 
+test('a quote-first conversation requires new evidence for a calendar action', () => {
+ const quote = 'Before I commit to a date, I need a total price.';
+ const saved = {
+  service: 'ceramic',
+  preference: {date: '2026-12-19', minutes: 600},
+  offers: [{start: '2026-12-19T15:00:00Z'}],
+  availabilityCache: {query: {windows: [{date: '2026-12-19'}]}},
+ };
+ const quoted = applyUnderstanding({scheduling: true, quoteBeforeVisit: quote}, {
+  messages: [{role: 'user', content: quote}], verified: saved,
+ });
+ assert.equal(quoted.quoteFirst, true);
+ assert.equal(quoted.scheduling, false);
+ assert.deepEqual(quoted.verified.offers, []);
+ assert.equal(quoted.verified.availabilityCache, null);
+
+ const newMessage = 'Actually, what is open next Saturday?';
+ const availability = {intent: 'browse', windows: [{date: '2026-12-19'}]};
+ const update = applyUnderstanding({scheduling: true, calendarRequest: newMessage, availability}, {
+  messages: [{role: 'user', content: 'mid-January or later'}], verified: quoted.verified,
+ });
+ assert.equal(update.availability, null);
+ assert.equal(update.scheduling, false);
+
+ const browse = applyUnderstanding({calendarRequest: newMessage, availability}, {
+  messages: [{role: 'user', content: newMessage}], verified: quoted.verified,
+ });
+ assert.equal(browse.availability.intent, 'browse');
+ assert.equal(browse.verified.quoteBeforeVisit, quote);
+
+ const yes = 'Yes, book that for me.';
+ const book = applyUnderstanding({
+  scheduling: true, calendarRequest: yes, availability: {intent: 'book'},
+  selection: {accept: true, index: 0, evidence: yes},
+ }, {messages: [{role: 'user', content: yes}], verified: {...browse.verified, offers: saved.offers}});
+ assert.equal(book.verified.quoteBeforeVisit, '');
+ assert.equal(book.availability.intent, 'book');
+ assert.equal(book.selection.accept, true);
+});
+
 test('an intake form does not become an availability lookup, and a resolved day does', () => {
  const form = 'Question: What kind of service are you looking for?\nAnswer: Window tint\nQuestion: What is your availability status?\nAnswer: FLEXIBLE';
  const intake = applyUnderstanding({scheduling: true, availability: {intent: 'browse', service: 'tint', windows: [{date: '2026-12-10'}]}, preference: {date: '2026-12-10', evidence: 'FLEXIBLE'}}, {messages: [{role: 'user', content: form}]});

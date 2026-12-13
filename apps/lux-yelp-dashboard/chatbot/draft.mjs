@@ -12,8 +12,8 @@ export function messagesForDraft(messages, manualDraft) {
  return [...messages, { role: 'user', content: guidance }];
 }
 
-export async function draftWithNotes({ messages, notes, complete, fingerprint, model, manualDraft, version = 'notes-answer-v1' }) {
- const result = await answerQuestion({ messages: messagesForDraft(messages, manualDraft), notes, complete, manual: !!manualDraft });
+export async function draftWithNotes({ messages, notes, complete, fingerprint, model, manualDraft, quoteFirst = false, pendingQuoteCheck = '', version = 'notes-answer-v1' }) {
+ const result = await answerQuestion({ messages: messagesForDraft(messages, manualDraft), notes, complete, manual: !!manualDraft, quoteFirst, pendingQuoteCheck });
  const candidate = {
   action: 'reply',
   reply: result.reply,

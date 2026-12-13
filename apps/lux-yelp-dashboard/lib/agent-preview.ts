@@ -142,7 +142,7 @@ export async function agentPreview(req: Request, user: PreviewUser) {
   if (remaining <= 0) throw Error('Test model timed out');
   return openaiComplete({key: apiKey, model, messages, signal: AbortSignal.timeout(remaining)});
  };
- const draft = ({messages}: {messages: unknown}) => draftWithNotes({messages, notes: pricingNotes, complete, fingerprint: fingerprint(pricing), model, manualDraft: undefined});
+ const draft = ({messages,quoteFirst,pendingQuoteCheck}: {messages: unknown; quoteFirst?: boolean; pendingQuoteCheck?: string}) => draftWithNotes({messages, notes: pricingNotes, complete, fingerprint: fingerprint(pricing), model, manualDraft: undefined, quoteFirst, pendingQuoteCheck});
  let report;
  try {
   report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, pricing, deployment: settings.CF_VERSION_METADATA?.id || '', now: () => new Date().toISOString(), beforeCommit: async (request: {start?: string}) => {

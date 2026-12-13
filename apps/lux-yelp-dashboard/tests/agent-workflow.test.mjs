@@ -464,39 +464,77 @@ test('a ceramic intake form is priced instead of a scheduling acknowledgment',as
  assert.equal(visit.action,'reply');
  assert.equal(JSON.parse(visit.plan_json).reply.includes('booked'),false);
 });
-test('a January quote and a plan to stop by do not start scheduling',async()=>{
+test('a quote comes before calendar action until the customer asks for openings',async()=>{
  const quote='I need ceramic coating after the holidays, around mid-January. Do you need to see the vehicle for a firm quote?';
- const closing="I'll stop by in the first two weeks of January for an estimate. Thanks!";
- const quoteReply="Yes, we'd need to see the vehicle to give you a firm quote.";
- const closingReply="Sounds good. We'll take a look when you stop by.";
- const x=setup({mode:'production',now:()=> '2026-12-12T17:06:00.000Z',produce:async({messages})=>({
-  status:'awaiting_human_review',
-  candidate:{...candidate,reply:messages.at(-1).content===quote?quoteReply:closingReply,evidence:[]},
-  attempts:[{review:{pass:true,failures:[]}}],
- })});
+ const contact='My number is 202-555-0134 and my email is customer@example.com.';
+ const timing='It has to be mid-January or later.';
+ const dropOff="I'd drop it off.";
+ const repeatQuote='Before I commit to a date, I need a total price.';
+ const check='Can you check what is open on Saturday anyway?';
+ const staffQuestion='Does the shop need to see the truck for a firm quote?';
+ const replies=new Map([
+  [quote,"We'll check if we can give you a firm quote without a visit."],
+  [contact,'Thanks for sending that over.'],
+  [timing,'Got it, mid-January or later.'],
+  [dropOff,'Sounds good.'],
+  [repeatQuote,"We’re still checking the total."],
+ ]);
+ const alerts=[];
+ const x=setup({mode:'production',now:()=> '2026-12-12T17:06:00.000Z',onStaffCheck:job=>alerts.push(job),produce:async({messages,quoteFirst,pendingQuoteCheck})=>{
+  const latest=messages.at(-1).content;
+  assert.equal(quoteFirst,true);
+  assert.equal(pendingQuoteCheck,latest===quote?'':staffQuestion);
+  return {
+   status:'awaiting_human_review',
+   candidate:{...candidate,reply:replies.get(latest),staffQuestion:latest===quote||latest===repeatQuote?staffQuestion:'',evidence:[]},
+   attempts:[{review:{pass:true,failures:[]}}],
+  };
+ }});
  x.control.interpret=async messages=>{
   const {conversation,saved}=JSON.parse(messages.at(-1).content);
   const latest=conversation.at(-1).content;
   if(latest===quote)return JSON.stringify({
-   scheduling:false,asksPrice:true,service:{key:'ceramic',evidence:'ceramic coating'},
+   scheduling:true,asksPrice:true,service:{key:'ceramic',evidence:'ceramic coating'},
+   quoteBeforeVisit:'Do you need to see the vehicle for a firm quote?',
    preference:{date:'2027-01-15',evidence:'mid-January'},
   });
-  assert.equal(latest,closing);
-  assert.equal(saved.preference.date,'2027-01-15');
-  return JSON.stringify({scheduling:false,preference:{date:'2027-01-13',evidence:'first two weeks of January'}});
+  if(latest===contact){
+   assert.equal(saved.preference.date,'2027-01-15');
+   return JSON.stringify({
+    scheduling:true,
+    phone:{value:'202-555-0134',whose:'customer',evidence:'202-555-0134'},
+    email:{value:'customer@example.com',whose:'customer',evidence:'customer@example.com'},
+   });
+  }
+  if(latest===timing)return JSON.stringify({scheduling:true,preference:{changeOfMind:true,evidence:timing}});
+  if(latest===dropOff)return JSON.stringify({scheduling:true});
+  if(latest===repeatQuote)return JSON.stringify({scheduling:true,asksPrice:true,quoteBeforeVisit:repeatQuote});
+  assert.equal(latest,check);
+  return JSON.stringify({calendarRequest:check,availability:{intent:'browse',service:'ceramic',windows:[{date:'2026-12-19'}]}});
  };
- const lead={...event,leadId:'january-quote-test',customerPhone:'202-555-0134',customerEmail:'customer@example.com'};
- const first=await x.w.prepare({...lead,eventId:'quote',text:quote});
- assert.equal(first.action,'reply');
- const firstPlan=JSON.parse(first.plan_json);
+ const lead={...event,leadId:'january-quote-test'};
+ for(const [index,[message,reply]] of [...replies].entries()){
+  const eventId='quote-turn-'+index;
+  const prepared=await x.w.prepare({...lead,eventId,text:message});
+  assert.equal(prepared.action,'reply');
+  const plan=JSON.parse(prepared.plan_json);
+  assert.equal(plan.reply,reply);
+  assert.equal((await x.store.get(plan.job_key)).obligation,'lux');
+  assert.equal((await x.w.authorize(plan.job_key)).action,'reply');
+  await x.w.finish({leadId:lead.leadId,eventId,contactId:prepared.contact_id,reply,yelpSuccess:true});
+ }
+ assert.deepEqual(alerts.map(job=>job.staffQuestion),[staffQuestion]);
  assert.deepEqual(x.apiLog.filter(call=>call.path.startsWith('/calendars/')),[]);
- assert.equal(firstPlan.reply,quoteReply);
- assert.equal((await x.w.authorize(firstPlan.job_key)).action,'reply');
- await x.w.finish({leadId:lead.leadId,eventId:'quote',contactId:first.contact_id,reply:firstPlan.reply,yelpSuccess:true});
- const second=await x.w.prepare({...lead,eventId:'closing',text:closing});
- assert.equal(second.action,'reply');
- assert.deepEqual(x.apiLog.filter(call=>call.path.startsWith('/calendars/')),[]);
- assert.equal(JSON.parse(second.plan_json).reply,closingReply);
+ const saved=await x.store.get('lead-state:'+lead.leadId);
+ assert.equal(saved.verified.preference,null);
+ assert.equal(saved.verified.phone,'+12025550134');
+ assert.equal(saved.verified.email,'customer@example.com');
+
+ x.control.freeSlots={'2026-12-19':{slots:['2026-12-19T15:00:00.000Z']}};
+ const openings=await x.w.prepare({...lead,eventId:'check-after-quote',text:check});
+ assert.match(JSON.parse(openings.plan_json).reply,/10:00 AM/);
+ assert.ok(x.apiLog.some(call=>call.path.includes('/calendars/'+SERVICES.ceramic.calendarId+'/free-slots')));
+ assert.equal(x.control.posts||0,0);
 });
 test('a chosen tint time is booked once, and a duplicate event does not create another appointment',async()=>{
  const clock='2026-12-09T15:00:00.000Z';

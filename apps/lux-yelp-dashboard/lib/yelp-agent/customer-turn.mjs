@@ -149,7 +149,7 @@ export async function handleCustomerTurn({complete, draft, pricing, reviewComple
  const knownPhone = understanding.verified.phone || '';
  const knownEmail = understanding.verified.email || '';
  if (!understanding.ok && !prior.service && !prior.preference) return forgetPassedDate(draftTurn(activity, linked.contact, understanding, 'The interpreter could not schedule this turn. No appointment request was attempted.'), clock);
- if (understanding.ok && !understanding.scheduling) return forgetPassedDate(draftTurn(activity, linked.contact, understanding, 'The customer did not ask to use the calendar on this turn. No appointment request was attempted.'), clock);
+ if (understanding.ok && !understanding.scheduling) return forgetPassedDate(draftTurn(activity, linked.contact, understanding, 'No calendar action was needed. The reply follows the conversation.'), clock);
  if (!understanding.ok) {
   const action = {type: 'interpretation-failed', handoff: true, nextActor: 'lux', missing: [], offers: [], schedule: failedSchedule(understanding.diagnostics.summary)};
   traceBooking(activity, action, null);
@@ -303,7 +303,7 @@ function draftTurn(activity, contact, understanding, reason) {
  traceBooking(activity, {type: 'draft', schedule: {detail: reason}}, null);
  activity?.reply({source: 'draft', trigger: reason});
  activity?.step({name: 'Customer reply', kind: 'reply', outcome: 'model', booking: 'not-attempted', transport: 'none', result: 'Pricing draft', reason, request: {}});
- return {useDraft: true, contact, verified: understanding.verified, diagnostics: understanding.diagnostics, scheduling: false};
+ return {useDraft: true, contact, verified: understanding.verified, diagnostics: understanding.diagnostics, scheduling: false, quoteFirst: !!understanding.quoteFirst, asksPrice: !!understanding.asksPrice};
 }
 function traceBooking(activity, action, explicit) {
  if (!activity) return;

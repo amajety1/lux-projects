@@ -76,7 +76,7 @@ export async function agentRuntime(req:Request){
    if(!['accepted','duplicate','ignored'].includes(result.status))console.warn('Staff SMS alert status',result.status,result.alertId||'',result.httpStatus||'');
   }).catch(()=>console.error('Could not record the staff SMS alert.')));
  };
- const workflow=createWorkflow({api,store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,draft:({messages})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel}),activityDeployment:deployment,onStaffCheck,onActivity:async record=>{try{await saveActivity(db, record);}catch(error){console.error('activity', error instanceof Error?error.message:'failed');}}});
+ const workflow=createWorkflow({api,store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,draft:({messages,quoteFirst,pendingQuoteCheck})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel,quoteFirst,pendingQuoteCheck}),activityDeployment:deployment,onStaffCheck,onActivity:async record=>{try{await saveActivity(db, record);}catch(error){console.error('activity', error instanceof Error?error.message:'failed');}}});
  try{
   if(input.op==='prepare'&&!settings.OPENAI_API_KEY?.trim())return json({error:'Answer model is not connected'},503);
   if(input.op==='reset-owned-test')return json(await resetOwnedTest({mode:settings.YELP_AGENT_MODE,leadId:input.leadId,api:ghlClient(settings.GHL_TOKEN),db,store}));

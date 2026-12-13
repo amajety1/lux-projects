@@ -17,9 +17,9 @@ const prior = [
 
 test('the quote prompt treats an invitation as optional once the customer is ready', () => {
  const prompt = pricingPrompt(notes);
- assert.match(prompt, /when the customer sounds ready to arrange a visit, you may ask what day works/i);
+ assert.match(prompt, /settled on a service and sound ready, offer to check which days work/i);
  assert.match(prompt, /consultation for PPF or vinyl/i);
- assert.match(prompt, /only researching or not ready/i);
+ assert.match(prompt, /still deciding, planning to walk in, or signing off/i);
  assert.match(prompt, /say "we", not "I"/);
  const interpret = interpretRequest({messages: [], verified: {}, now: new Date('2026-12-08T15:00:00.000Z')})[0].content;
  assert.match(interpret, /not consent to book/);

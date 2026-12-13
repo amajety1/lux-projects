@@ -53,13 +53,13 @@ function usableMessage(message) {
  return !!text || (Array.isArray(message.attachments) && message.attachments.length > 0);
 }
 
-export async function answerQuestion({ messages, notes, complete, manual = false }) {
+export async function answerQuestion({ messages, notes, complete, manual = false, quoteFirst = false, pendingQuoteCheck = '' }) {
  if (!Array.isArray(messages) || !messages.length) throw new Error('Send a customer message.');
  if (messages.some(message => !usableMessage(message))) throw new Error('Send a customer message.');
  const latest = messages.filter(customerTurn).at(-1);
  if (!latest || !['user', 'assistant'].includes(latest.role)) throw new Error('Send a customer message.');
  const allowStaffQuestion = !manual && latest.role === 'user' && messages.every(customerTurn);
- const prompt = pricingPrompt(notes, { followUp: latest.role === 'assistant', allowStaffQuestion });
+ const prompt = pricingPrompt(notes, { followUp: latest.role === 'assistant', allowStaffQuestion, quoteFirst, pendingQuoteCheck });
  const sent = [{ role: 'system', content: prompt }, ...messages.map(modelMessage)];
  let raw = await complete(sent);
  let parsed = parseJson(raw);
