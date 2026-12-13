@@ -74,15 +74,15 @@ test('other turns ask only for the missing piece, in a few different shapes', ()
  const day = fallbackReply({type: 'need-time', purposeLabel: 'drop-off'});
  const phone = fallbackReply({type: 'need-contact', missing: ['phone']});
  const both = fallbackReply({type: 'need-contact', missing: ['phone', 'email']});
- const taken = fallbackReply({type: 'offer', offers: [{label: 'Thursday at 11:00 AM'}, {label: 'Thursday at 1:00 PM'}]});
- assert.equal(leaks(day) || leaks(phone) || leaks(taken), false);
+ const alternatives = fallbackReply({type: 'offer', offers: [{label: 'Thursday at 11:00 AM'}, {label: 'Thursday at 1:00 PM'}]});
+ assert.equal(leaks(day) || leaks(phone) || leaks(alternatives), false);
  assert.doesNotMatch(both, /\$|civic|puremax|sunroof/i);
  assert.match(day, /What day works for the drop-off/);
  assert.match(phone, /number/);
  assert.doesNotMatch(phone, /email/);
  assert.match(both, /phone number and email/);
- assert.match(taken, /We can do Thursday at 11:00 AM/);
- assert.doesNotMatch(taken, /\bI can\b/);
+ assert.match(alternatives, /We can do Thursday at 11:00 AM/);
+ assert.doesNotMatch(alternatives, /taken|\bI can\b/i);
 });
 
 test('a grounded conversational reply is kept, and a booking claim without an id is not', async () => {

@@ -66,6 +66,33 @@ test('multiple windows, a later start, and the earliest opening stay inside the 
  assert.equal(earliest.query.windows.length, 7);
 });
 
+test('a future window beyond four weeks never falls back to earlier availability', async () => {
+ const dec12 = zonedTimeToUtc(2026, 12, 12, 12, 0);
+ const {api, calls} = client({free: {'2026-12-14': {slots: daySlots('2026-12-14')}}});
+ for (const windows of [[{date: '2027-01-15'}], [{date: '2027-01-15', start: 0, end: 1440}], [{date: '2027-01-09', start: '13:00'}]]) {
+  const result = await readAvailability({api, now: dec12, query: {intent: 'browse', service: 'ceramic', order: 'earliest', windows}});
+  assert.equal(result.kind, 'clarify');
+  assert.equal(result.queried, false);
+  assert.match(result.clarification, /four weeks/);
+  assert.deepEqual(result.openings, []);
+ }
+ assert.deepEqual(calls, []);
+});
+
+test('numeric consultation windows retain their limit and exclude later dates', async () => {
+ const dec12 = zonedTimeToUtc(2026, 12, 12, 12, 0);
+ const {api, calls} = client({free: {'2027-01-09': {slots: daySlots('2027-01-09')}, '2027-01-15': {slots: daySlots('2027-01-15')}}});
+ const result = await readAvailability({api, now: dec12, query: {
+  intent: 'browse', service: 'vinyl', purpose: 'consultation', limit: 2,
+  windows: [{date: '2027-01-09', start: 11 * 60 + 30, end: 15 * 60}, {date: '2027-01-15', start: 0, end: 1440}],
+ }});
+ assert.equal(result.kind, 'openings');
+ assert.deepEqual(result.openings.map(slot => [slot.date, slot.minutes]), [['2027-01-09', 11 * 60 + 30], ['2027-01-09', 12 * 60]]);
+ assert.deepEqual(calendars(calls, '/free-slots'), [SERVICES.custom.calendarId]);
+ const params = new URL(calls[0], 'https://services.leadconnectorhq.com').searchParams;
+ assert.equal(Number(params.get('endDate')), zonedTimeToUtc(2027, 1, 9, 12, 0).getTime());
+});
+
 test('show more continues the same query without another calendar read', async () => {
  const {api, calls} = client({free: {'2026-12-10': {slots: daySlots('2026-12-10')}}});
  const query = {intent: 'browse', service: 'tint', windows: [{date: '2026-12-10'}]};

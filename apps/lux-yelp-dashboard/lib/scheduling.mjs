@@ -56,6 +56,12 @@ export function dateHasPassed(date, now = new Date()) {
  const clock = now instanceof Date ? now : new Date(now);
  return /^\d{4}-\d{2}-\d{2}$/.test(date || '') && date < parts(clock).date;
 }
+export function beyondBookingWindow(date, minutes, now) {
+ if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return false;
+ const [year, month, day] = date.split('-').map(Number);
+ const time = Number.isInteger(minutes) ? minutes : 0;
+ return zonedTimeToUtc(year, month, day, Math.floor(time / 60), time % 60).getTime() > now.getTime() + HORIZON_MS;
+}
 export function parts(date, zone = ZONE) {
  const fmt = new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short'});
  const out = {};
@@ -491,6 +497,8 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  const selected = chosenOffer(selection, offers);
  const selectedDate = selected?.start ? parts(new Date(selected.start)).date : '';
  if (dateHasPassed(preference?.date, clock) || dateHasPassed(selectedDate, clock)) return step({type: 'need-time', expired: true, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: 'The earlier date has passed. Waiting for a new day. No appointment has been booked.'});
+ const outsideHorizon = () => step({type: 'outside-horizon', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'outside-horizon', phase: 'collecting', detail: 'Our calendar only shows openings four weeks ahead. That date is beyond the booking window.'});
+ if (selected ? Date.parse(selected.start) > clock.getTime() + HORIZON_MS : beyondBookingWindow(preference?.date, preference?.minutes, clock)) return outsideHorizon();
  const hasTime = !!(preference?.date && Number.isInteger(preference.minutes));
  if (!hasTime && !preference?.date && !selected && !preference?.flexible) return step({type: 'need-time', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: `Waiting for a preferred ${purposeLabel} time. No appointment has been booked.`});
  if (phoneRefused || emailRefused) return step({type: 'contact-declined', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'failed', detail: 'Phone or email was declined. No appointment has been booked.'});
@@ -502,10 +510,13 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
  if (!context) return step({type: 'need-calendar', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'booking', detail: 'Checking the shop calendar. No appointment has been booked.'});
  if (context.error) return step({type: 'calendar-unavailable', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'ghl-error', phase: 'failed', detail: context.error});
  const slots = openSlots({service, purpose, now: clock, events: context.events || [], exceptions: context.exceptions || {}});
+ const requestedDate = selectedDate || preference?.date;
+ const requestedDaySlots = requestedDate ? slots.filter(slot => slot.date === requestedDate) : slots;
+ const noOpening = () => step({type: 'no-opening', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'failed', detail: `${requestedDate ? `No openings on ${requestedDate}.` : 'No opening in the next four weeks.'} No appointment has been booked.`});
  const finishCommit = slot => {
   if (dateHasPassed(parts(new Date(slot.start)).date, clock)) return step({type: 'need-time', expired: true, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'collecting', detail: 'The earlier date has passed. Waiting for a new day. No appointment has been booked.'});
   const flags = creationFlags({service, purpose, start: slot.start, now: clock});
-  if (!flags.allow) return step({type: 'unavailable', handoff: false, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'collecting', detail: 'The requested time is outside the four-week booking window. No appointment has been booked.'});
+  if (!flags.allow) return outsideHorizon();
   return step({type: 'commit', nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'missing-information', phase: 'booking', detail: 'The selected time passed the shop rules. No appointment is confirmed until GoHighLevel returns an id.', commit: {serviceKey: service.key, purpose, start: slot.start, end: slot.end, description: `luxPurpose=${purpose}`, ...flags}});
  };
  if (selected) {
@@ -513,9 +524,10 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
   if (still) return finishCommit(still);
   const offered = slotAllowed({service, purpose, start: selected.start, now: clock, events: context.events || [], exceptions: context.exceptions || {}});
   if (offered.ok) return finishCommit({start: new Date(selected.start).toISOString(), end: offered.end.toISOString()});
-  const alternatives = labeled(rankSlots(slots, preference, clock).slice(0, 3));
-  if (!alternatives.length) return step({type: 'no-opening', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'failed', detail: 'No opening in the next four weeks. No appointment has been booked.'});
-  return step({type: 'offer', exact: false, offers: alternatives, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'offering', detail: `The selected time is no longer open. ${alternatives.map(slot => slot.label).join('; ')}. No appointment has been booked.`});
+  const local = parts(new Date(selected.start));
+  const alternatives = labeled(rankSlots(requestedDaySlots, {date: local.date, minutes: local.hour * 60 + local.minute}, clock).slice(0, 3));
+  if (!alternatives.length) return noOpening();
+  return step({type: 'offer', exact: false, offers: alternatives, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: offered.reason === 'conflict' || offered.reason === 'ppf daily drop-off' ? 'occupied' : 'unavailable', phase: 'offering', detail: `The selected time is no longer open. ${alternatives.map(slot => slot.label).join('; ')}. No appointment has been booked.`});
  }
  if (selection?.accept && offers.length > 1) return step({type: 'clarify-offer', offers: labeled(offers), serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'ambiguous-information', phase: 'offering', detail: 'More than one time was offered, and the reply did not choose one. No appointment has been booked.'});
  const exact = hasTime ? slots.find(slot => slot.date === preference.date && slot.minutes === preference.minutes) : null;
@@ -525,14 +537,11 @@ export function bookingAction({serviceKey = '', ambiguousService = false, specia
   return step({type: 'offer', exact: true, offers: one, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'offering', phase: 'offering', detail: `${one[0].label} is open for a ${service.name} ${purposeLabel}. No appointment has been booked.`});
  }
  if (!hasTime && preference?.date) {
-  const daySlots = labeled(slots.filter(slot => slot.date === preference.date).slice(0, 20));
-  if (!daySlots.length) return step({type: 'no-opening', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'failed', detail: 'That day has no opening. No appointment has been booked.'});
+  const daySlots = labeled(requestedDaySlots.slice(0, 20));
+  if (!daySlots.length) return noOpening();
   return step({type: 'offer', exact: false, day: true, offers: daySlots, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'offering', phase: 'offering', detail: `Open ${purposeLabel} times that day: ${daySlots.map(slot => slot.label).join('; ')}. No appointment has been booked.`});
  }
- const sameDay = preference?.date ? slots.filter(slot => slot.date === preference.date) : [];
- const pool = sameDay.length ? sameDay : slots;
- const alternatives = labeled(rankSlots(pool, preference, clock).slice(0, 3));
- if (!alternatives.length) return step({type: 'no-opening', handoff: true, nextActor: 'lux', serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'failed', detail: 'No opening in the next four weeks. No appointment has been booked.'});
- const closedDay = preference?.date && !sameDay.length;
- return step({type: 'offer', exact: false, offers: alternatives, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: 'unavailable', phase: 'offering', detail: `${closedDay ? 'That day is not open.' : 'That time is not open.'} ${alternatives.map(slot => slot.label).join('; ')}. No appointment has been booked.`});
+ const alternatives = labeled(rankSlots(requestedDaySlots, preference, clock).slice(0, 3));
+ if (!alternatives.length) return noOpening();
+ return step({type: 'offer', exact: false, offers: alternatives, serviceKey: service.key, purpose, serviceName: service.name, purposeLabel, kind: hasTime ? 'unavailable' : 'offering', phase: 'offering', detail: `${hasTime ? 'That time is not open. ' : 'Open times: '}${alternatives.map(slot => slot.label).join('; ')}. No appointment has been booked.`});
 }

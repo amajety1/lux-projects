@@ -123,6 +123,25 @@ test('an unrelated calendar failure is never queried for a tint booking', async 
  assert.equal(remote.calls.some(call => OTHER.some(id => call.path.includes(id))), false);
 });
 
+test('clarifying drop-off does not accept the only saved appointment offer', async () => {
+ const messages = [
+  {role: 'assistant', content: 'Saturday at 2:30 PM is open. Want us to book it?'},
+  {role: 'user', content: 'I would drop off.'},
+ ];
+ const result = await handleCustomerTurn({
+  messages, now: NOW,
+  verified: {service: 'tint', phone, email, offers: [{start: SLOT, label: 'Saturday at 2:30 PM'}], preference: {date: '2026-12-12', minutes: 14 * 60 + 30}},
+  resolveContact: async () => ({contact: {id: 'contact-1'}}),
+  loadSchedule: async () => ({events: [], exceptions: {}}),
+  commit: async () => assert.fail('An appointment requires the customer to accept the offered time.'),
+  complete: async request => request[0].content.includes('LUX_INTERPRET_V1')
+   ? JSON.stringify({scheduling: true})
+   : JSON.stringify({reply: 'Saturday at 2:30 PM is open for drop-off. Would you like to reserve it?'}),
+ });
+ assert.equal(result.schedule.booked, false);
+ assert.equal(result.schedule.phase, 'offering');
+});
+
 test('a tint special appointment blocks the shared regular tint slot', async () => {
  const remote = calendarApi({events: [event(SERVICES.tintSpecial.calendarId, '2026-12-12T18:00:00.000Z', '2026-12-12T20:00:00.000Z')]});
  const blocked = await commitBooking({api: remote.api, store: store(), request: request(), now: NOW});

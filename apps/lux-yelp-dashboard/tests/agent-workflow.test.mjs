@@ -56,7 +56,7 @@ function mockScheduleReply(messages){
  if(booking.type==='availability-clarify')return {reply:booking.availability?.clarification||'Which day should I check?'};
  if(booking.type==='offer'&&booking.exact)return {reply:withPrice(`${booking.offers[0].label} is open for a ${booking.service} ${booking.purpose}. Should I book that?`)};
  if(booking.type==='offer')return {reply:withPrice(`That time isn't open. I can do ${booking.offers.map(offer=>offer.label).join('; ')}. Which works?`)};
- if(booking.type==='no-opening')return {reply:"I don't have an opening in the next four weeks for that."};
+ if(booking.type==='no-opening')return {reply:booking.diagnostic.summary};
  if(booking.type==='calendar-unavailable'||booking.type==='failed')return {reply:"I couldn't book that time. A person at the shop will finish scheduling."};
  if(booking.type==='uncertain')return {reply:"I couldn't confirm whether that time was saved on the calendar. A person will check it before anyone tries again."};
  return {reply:withPrice(booking.diagnostic?.summary||'A person at the shop will check that.')};
@@ -431,6 +431,40 @@ test('a ceramic intake form is priced instead of a scheduling acknowledgment',as
  assert.equal(visit.action,'reply');
  assert.equal(JSON.parse(visit.plan_json).reply.includes('booked'),false);
 });
+test('a January quote and a plan to stop by do not start scheduling',async()=>{
+ const quote='I need ceramic coating after the holidays, around mid-January. Do you need to see the vehicle for a firm quote?';
+ const closing="I'll stop by in the first two weeks of January for an estimate. Thanks!";
+ const quoteReply="Yes, we'd need to see the vehicle to give you a firm quote.";
+ const closingReply="Sounds good. We'll take a look when you stop by.";
+ const x=setup({mode:'production',now:()=> '2026-12-12T17:06:00.000Z',produce:async({messages})=>({
+  status:'awaiting_human_review',
+  candidate:{...candidate,reply:messages.at(-1).content===quote?quoteReply:closingReply,evidence:[]},
+  attempts:[{review:{pass:true,failures:[]}}],
+ })});
+ x.control.interpret=async messages=>{
+  const {conversation,saved}=JSON.parse(messages.at(-1).content);
+  const latest=conversation.at(-1).content;
+  if(latest===quote)return JSON.stringify({
+   scheduling:false,asksPrice:true,service:{key:'ceramic',evidence:'ceramic coating'},
+   preference:{date:'2027-01-15',evidence:'mid-January'},
+  });
+  assert.equal(latest,closing);
+  assert.equal(saved.preference.date,'2027-01-15');
+  return JSON.stringify({scheduling:false,preference:{date:'2027-01-13',evidence:'first two weeks of January'}});
+ };
+ const lead={...event,leadId:'january-quote-test',customerPhone:'202-555-0134',customerEmail:'customer@example.com'};
+ const first=await x.w.prepare({...lead,eventId:'quote',text:quote});
+ assert.equal(first.action,'reply');
+ const firstPlan=JSON.parse(first.plan_json);
+ assert.deepEqual(x.apiLog.filter(call=>call.path.startsWith('/calendars/')),[]);
+ assert.equal(firstPlan.reply,quoteReply);
+ assert.equal((await x.w.authorize(firstPlan.job_key)).action,'reply');
+ await x.w.finish({leadId:lead.leadId,eventId:'quote',contactId:first.contact_id,reply:firstPlan.reply,yelpSuccess:true});
+ const second=await x.w.prepare({...lead,eventId:'closing',text:closing});
+ assert.equal(second.action,'reply');
+ assert.deepEqual(x.apiLog.filter(call=>call.path.startsWith('/calendars/')),[]);
+ assert.equal(JSON.parse(second.plan_json).reply,closingReply);
+});
 test('a chosen tint time is booked once, and a duplicate event does not create another appointment',async()=>{
  const clock='2026-12-09T15:00:00.000Z';
  const x=setup({now:()=>clock});
@@ -656,7 +690,7 @@ test('a repeated event does not book twice, and a changed day is not the old slo
  await moved.w.prepare({...event,eventId:'tint',text:'Window tint Saturday at 10am. My number is 703-555-0100 and my email is jeff@example.com.'});
  const changed=await moved.w.prepare({...event,eventId:'sunday',text:'Actually Sunday at 11 works better. Window tint.'});
  assert.equal(moved.control.posts||0,0);
- assert.match(JSON.parse(changed.plan_json).reply,/isn't open/);
+ assert.match(JSON.parse(changed.plan_json).reply,/No openings on 2026-12-13\./);
  assert.equal(moved.snapshots.at(-1).schedule.booked,false);
  assert.doesNotMatch(JSON.parse(changed.plan_json).reply,/you're booked/i);
 });

@@ -35,6 +35,43 @@ test('a named day is queried before anyone asks for a clock time', () => {
  assert.equal(parsePreference('can you check availability tmr?', now).date, '2026-12-10');
 });
 
+test('a requested time beyond the window does not request contact details or the calendar', () => {
+ const dec12 = at(2026, 12, 12, 12, 0);
+ for (const preference of [{date: '2027-01-15', minutes: null}, {date: '2027-01-09', minutes: 13 * 60}]) {
+  const result = bookingAction({serviceKey: 'ceramic', preference, now: dec12});
+  assert.equal(result.type, 'outside-horizon');
+  assert.equal(result.schedule.diagnostics.kind, 'outside-horizon');
+  assert.deepEqual(result.offers, []);
+  assert.deepEqual(result.missing, []);
+  assert.equal(result.commit, null);
+ }
+});
+
+test('a requested date is preserved when the exact time or previous offer is unavailable', () => {
+ const preference = {date: '2026-12-13', minutes: 10 * 60}; // Sunday
+ const requested = bookingAction({serviceKey: 'tint', preference, ...contact});
+ assert.equal(requested.type, 'no-opening');
+ assert.equal(requested.handoff, true);
+ assert.match(requested.schedule.detail, /2026-12-13/);
+ assert.deepEqual(requested.offers, []);
+
+ const offeredStart = at(2026, 12, 12, 12, 0);
+ const offeredEnd = at(2026, 12, 12, 14, 0);
+ const selected = {serviceKey: 'tint', selection: {accept: true, index: 0}, offers: [{start: offeredStart.toISOString(), end: offeredEnd.toISOString()}], ...contact};
+ const available = bookingAction({...selected, context: {events: [event(SERVICES.tint, offeredStart, offeredEnd)], exceptions: {}}});
+ assert.equal(available.type, 'offer');
+ assert.equal(available.schedule.diagnostics.kind, 'occupied');
+ assert.ok(available.offers.length > 0);
+ assert.ok(available.offers.every(slot => slot.date === '2026-12-12'));
+ assert.equal(available.commit, null);
+
+ const fullDay = event(SERVICES.tint, at(2026, 12, 12, 9, 0), at(2026, 12, 12, 18, 0));
+ const unavailable = bookingAction({...selected, context: {events: [fullDay], exceptions: {}}});
+ assert.equal(unavailable.type, 'no-opening');
+ assert.deepEqual(unavailable.offers, []);
+ assert.equal(unavailable.commit, null);
+});
+
 test('hours are Monday through Saturday, Sunday stays closed, and a date exception wins', () => {
  assert.equal(hoursFor('2026-12-12').closed, false);
  assert.equal(hoursFor('2026-12-12').open, 9 * 60);

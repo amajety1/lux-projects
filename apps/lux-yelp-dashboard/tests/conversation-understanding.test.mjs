@@ -84,6 +84,21 @@ test('vehicle wrapping is a vinyl service when the evidence is in the customerâ€
  assert.equal(invented.verified.service, '');
 });
 
+test('a new broad date constraint clears outdated appointment choices', () => {
+ const text = 'It has to be mid-January or later.';
+ const result = applyUnderstanding({scheduling: true, preference: {changeOfMind: true, evidence: text}}, {
+  messages: [{role: 'user', content: text}],
+  verified: {
+   preference: {date: '2026-12-14', minutes: 540},
+   offers: [{start: '2026-12-14T14:00:00Z'}],
+   availabilityCache: {query: {windows: [{date: '2026-12-14'}]}},
+  },
+ });
+ assert.equal(result.verified.preference, null);
+ assert.deepEqual(result.verified.offers, []);
+ assert.equal(result.verified.availabilityCache, null);
+});
+
 test('an intake form does not become an availability lookup, and a resolved day does', () => {
  const form = 'Question: What kind of service are you looking for?\nAnswer: Window tint\nQuestion: What is your availability status?\nAnswer: FLEXIBLE';
  const intake = applyUnderstanding({scheduling: true, availability: {intent: 'browse', service: 'tint', windows: [{date: '2026-12-10'}]}, preference: {date: '2026-12-10', evidence: 'FLEXIBLE'}}, {messages: [{role: 'user', content: form}]});

@@ -1,6 +1,6 @@
 import {LOCATION} from './yelp-agent/ghl-client.mjs';
 import {normalizeEvent} from './ghl-booking.mjs';
-import {HORIZON_MS, SERVICES, ZONE, formatWhen, noticeMs, parts, slotAllowed, visitCalendar, zonedTimeToUtc} from './scheduling.mjs';
+import {HORIZON_MS, SERVICES, ZONE, beyondBookingWindow, dateHasPassed, formatWhen, noticeMs, parts, slotAllowed, visitCalendar, zonedTimeToUtc} from './scheduling.mjs';
 
 const PAGE = 12;
 const MAX_KEPT = 40;
@@ -25,10 +25,8 @@ function localDate(now, offset) {
  const p = parts(now);
  return parts(zonedTimeToUtc(p.year, p.month, p.day + offset, 12, 0)).date;
 }
-function inHorizon(date, now) {
- const today = localDate(now, 0);
- const end = parts(new Date(now.getTime() + HORIZON_MS)).date;
- return date >= today && date <= end;
+function canCheck(window, now) {
+ return !dateHasPassed(window.date, now) && !beyondBookingWindow(window.date, window.start, now);
 }
 function sameQuery(left, right) {
  return !!left && !!right && left.service === right.service && left.purpose === right.purpose && JSON.stringify(left.windows) === JSON.stringify(right.windows) && JSON.stringify(left.exclude || []) === JSON.stringify(right.exclude || []);
@@ -77,10 +75,16 @@ export function normalizeAvailabilityQuery(raw, {now = new Date(), saved = null,
   if (minutes != null && minutes < 24 * 60) exclude.push(minutes);
  }
  const supplied = Array.isArray(raw.windows) ? raw.windows : [];
- let windows = supplied.map(windowOf).filter(Boolean).filter(item => inHorizon(item.date, now)).slice(0, MAX_WINDOWS);
- if (!windows.length && supplied.length) return {intent: 'browse', service: service.key, purpose, windows: [], clarification: 'That day is outside the four weeks I can check.', calls: []};
- if (!windows.length && raw.order !== 'earliest' && saved?.query?.windows?.length) windows = saved.query.windows.filter(item => inHorizon(item.date, now)).slice(0, MAX_WINDOWS);
- if (!windows.length && raw.order === 'earliest') windows = Array.from({length: 7}, (_, offset) => ({date: localDate(now, offset), start: 0, end: 24 * 60})).filter(item => inHorizon(item.date, now));
+ const requested = supplied.map(windowOf).filter(Boolean);
+ let windows = requested.filter(item => canCheck(item, now)).slice(0, MAX_WINDOWS);
+ if (!windows.length && supplied.length) {
+  const clarification = requested.some(item => beyondBookingWindow(item.date, item.start, now))
+   ? 'Our calendar only shows openings four weeks ahead. That date is beyond the booking window.'
+   : requested.length ? 'That date has already passed. Which day should we check?' : 'Which day should we check?';
+  return {intent: 'browse', service: service.key, purpose, windows: [], clarification, calls: []};
+ }
+ if (!windows.length && raw.order !== 'earliest' && saved?.query?.windows?.length) windows = saved.query.windows.filter(item => canCheck(item, now)).slice(0, MAX_WINDOWS);
+ if (!windows.length && raw.order === 'earliest') windows = Array.from({length: 7}, (_, offset) => ({date: localDate(now, offset), start: 0, end: 24 * 60}));
  const base = {intent: 'browse', service: service.key, purpose, order: raw.order === 'earliest' ? 'earliest' : 'listed', exclude, limit: PAGE, windows};
  if (raw.showMore && saved?.openings?.length && sameQuery(saved.query, base)) return {...saved.query, showMore: true, limit: PAGE};
  if (!windows.length) return {...base, clarification: 'Which day should I check?', calls: []};
@@ -129,11 +133,12 @@ function buildLookup({service, rules, purpose, rangeStart, rangeEnd, ghlSlots, r
  };
 }
 export async function readAvailability({api, query, now = new Date(), saved = null, savedService = ''}) {
- const normalized = alreadyNormalized(query) ? query : normalizeAvailabilityQuery(query, {now, saved, savedService: savedService || saved?.query?.service || ''});
+ const validWindows = alreadyNormalized(query) ? query.windows.filter(item => windowOf(item) && canCheck(item, now)) : [];
+ const normalized = validWindows.length ? {...query, windows: validWindows} : normalizeAvailabilityQuery(query, {now, saved, savedService: savedService || saved?.query?.service || ''});
  const at = new Date().toISOString();
  if (!normalized) return {ok: true, queried: false, kind: 'clarify', clarification: 'Which day should I check?', openings: [], calls: [], timezone: ZONE, at};
  if (normalized.clarification) return {ok: true, queried: false, kind: 'clarify', clarification: normalized.clarification, openings: [], calls: [], query: normalized, searched: normalized.windows || [], timezone: ZONE, at};
- if (normalized.showMore && saved?.openings?.length) {
+ if (normalized.showMore && saved?.openings?.length && sameQuery(normalized, saved.query)) {
   const shown = saved.shown || 0;
   const page = saved.openings.slice(shown, shown + PAGE);
   const lookup = saved.lookup ? {...saved.lookup, fromCache: true, passed: page.map(item => ({label: item.label, start: item.start, end: item.end})), passedCount: page.length, outcome: page.length ? 'openings' : saved.lookup.outcome, outcomeText: page.length ? 'Slots passed to the reply.' : saved.lookup.outcomeText} : null;
