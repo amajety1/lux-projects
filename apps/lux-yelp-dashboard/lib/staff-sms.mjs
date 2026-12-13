@@ -40,7 +40,11 @@ export async function sendStaffSms({db, job, postedAt = '', hook, phone, transpo
  if (!claim.meta.changes) return {status: 'duplicate', alertId};
 
  const conversationUrl = `https://biz.yelp.com/leads_center/${BUSINESS}/leads/${encodeURIComponent(job.leadId)}`;
- const message = `Lux Yelp: Please answer this customer question. ${question}\n${conversationUrl}`;
+ // Keep the full Yelp link in SMS by Zapier's 153-character message.
+ const prefix = 'Lux Yelp: ';
+ const available = 153 - prefix.length - 1 - conversationUrl.length;
+ const summary = question.length <= available ? question : question.slice(0, Math.max(0, available - 3)).trimEnd() + '...';
+ const message = available > 3 ? `${prefix}${summary}\n${conversationUrl}` : conversationUrl;
  let status = 'uncertain';
  try {
   const response = await transport(url, {

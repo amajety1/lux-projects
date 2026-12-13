@@ -44,7 +44,7 @@ test('a confirmed reply dispatches one staff SMS request across duplicate receip
  assert.deepEqual(calls, [{url: hook, method: 'POST', payload: {
   alertId: result.alertId,
   to: phone,
-  message: `Lux Yelp: Please answer this customer question. ${job.staffQuestion}\n${conversationUrl}`,
+  message: `Lux Yelp: ${job.staffQuestion}\n${conversationUrl}`,
   conversationUrl,
  }}]);
  assert.deepEqual(db.records(), [{status: 'accepted', at: job.sentAt}]);
@@ -63,7 +63,8 @@ test('only a bounded question and trusted Yelp link are included in the text', a
  });
  assert.match(message, /Warranty coverage\?/);
  assert.doesNotMatch(message, /customer@example\.com|202-555-0142|example\.com|x{211}/);
- assert.match(message, /\nhttps:\/\/biz\.yelp\.com\//);
+ assert.ok(message.length <= 153);
+ assert.ok(message.endsWith(`\nhttps://biz.yelp.com/leads_center/${BUSINESS}/leads/${job.leadId}`));
 });
 
 test('unfinished and owned-test replies and missing or invalid connection data never claim or send', async t => {
