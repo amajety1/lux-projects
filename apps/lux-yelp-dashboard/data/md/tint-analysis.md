@@ -1,6 +1,6 @@
 # Tint
 
-Give the exact price when a bullet names that film and scope. When the vehicle or scope is not listed, give the nearest prices in this file as an approximate range and say it depends on the vehicle. Always include a number. A discount note applies only to the film named in that same bullet. Give the list price either way.
+Give the exact price when a bullet names that film and scope. When the vehicle or scope is not listed, give the nearest prices in this file as an approximate range and say it depends on the vehicle. Use these prices when the customer asks for a quote or price. A discount note applies only to the film named in that same bullet. Give the list price either way.
 
 ## Definitions
 

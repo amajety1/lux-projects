@@ -31,7 +31,7 @@ test('the schedule prompt answers the latest message in the shop voice', () => {
  assert.match(prompt, /roughly 5–8 days/);
  assert.match(prompt, /roughly 4–6 hours/);
  assert.match(prompt, /roughly 45–75 minutes/);
- assert.match(prompt, /Do not say you will check with the installer/);
+ assert.match(prompt, /give the applicable range if it fits/);
  assert.match(prompt, /Do not add another buffer/);
 });
 
@@ -39,7 +39,7 @@ test('a later price reply does not recap, and it uses we', () => {
  const first = pricingPrompt([{file: 'tint.md', text: 'Full car $250'}], {followUp: false});
  const later = pricingPrompt([{file: 'tint.md', text: 'Full car $250'}], {followUp: true});
  assert.match(first, /say "we", not "I"/);
- assert.match(first, /do not restate it unless it changed or the customer asked/i);
+ assert.match(first, /repeat a detail when it changes or the customer asks for it/i);
  assert.match(later, /do not mention their phone or email/i);
  assert.doesNotMatch(later, /Include a dollar amount when the customer still needs a price/);
 });
@@ -145,13 +145,13 @@ test('a how-long question uses the tint range and does not defer to an installer
  const quoted = await answerQuestion({
   messages,
   notes,
-  complete: async () => {
+  complete: async sent => {
    quoteCalls += 1;
-   if (quoteCalls === 1) return JSON.stringify({reply: "We'll check with the installer and get back to you with a rough time estimate.", citations: []});
+   assert.match(sent[0].content, /Window tint installation: roughly 2–5 hours/);
    return JSON.stringify({reply: "We'd allow around 2–5 hours, depending on the windows and film.", citations: []});
   },
  });
- assert.equal(quoteCalls, 2);
+ assert.equal(quoteCalls, 1);
  assert.match(quoted.reply, /2–5 hours/);
  assert.doesNotMatch(quoted.reply, /check with the installer|get back to you/i);
  let scheduleCalls = 0;
@@ -164,11 +164,27 @@ test('a how-long question uses the tint range and does not defer to an installer
    const system = String(sent[0]?.content || '');
    if (system.includes('LUX_INTERPRET_V1')) return JSON.stringify({scheduling: true, availability: {intent: 'none', service: 'tint'}});
    scheduleCalls += 1;
-   if (scheduleCalls === 1) return JSON.stringify({reply: "We'll check with the installer and get back to you with a rough time estimate."});
+   assert.match(system, /Window tint installation: roughly 2–5 hours/);
    return JSON.stringify({reply: "We'd allow around 2–5 hours, depending on the windows and film."});
   },
  });
- assert.equal(scheduleCalls, 2);
+ assert.equal(scheduleCalls, 1);
  assert.match(scheduled.result.candidate.reply, /2–5 hours/);
  assert.doesNotMatch(scheduled.result.candidate.reply, /check with the installer|get back to you/i);
+});
+
+test('a warranty question during a scheduling turn preserves an honest check', async () => {
+ const reply = "We’ll check with the installer and get back to you with the warranty details.";
+ const result = await handleCustomerTurn({
+  messages: [{role: 'user', content: 'How long is the tint warranty?'}],
+  now: new Date('2026-12-08T15:00:00.000Z'),
+  verified: {service: 'tint'},
+  resolveContact: async () => ({contact: null}),
+  complete: async sent => sent[0].content.includes('LUX_INTERPRET_V1')
+   ? JSON.stringify({scheduling: true})
+   : JSON.stringify({reply, staffQuestion: 'How long does the tint warranty last?'}),
+ });
+ assert.equal(result.result.candidate.reply, reply);
+ assert.equal(result.result.candidate.nextActor, 'lux');
+ assert.equal(result.result.candidate.staffQuestion, 'How long does the tint warranty last?');
 });

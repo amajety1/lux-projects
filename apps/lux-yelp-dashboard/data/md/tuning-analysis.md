@@ -1,6 +1,6 @@
 # Tuning
 
-Give the stage price even when the car is not listed. Stage 2 is already a range. Always include a number.
+Give the stage price even when the car is not listed. Stage 2 is already a range. Use these prices when the customer asks for a quote or price.
 
 ## Prices
 

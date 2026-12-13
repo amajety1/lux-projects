@@ -1,6 +1,6 @@
 import { attachCitations, pricingPrompt } from './context.mjs';
 import { asksToResendPhoto, yelpImageUrl } from '../lib/chat-messages.mjs';
-import { asksJobDuration, defersJobDuration } from '../lib/job-duration.mjs';
+import { cleanStaffQuestion } from '../lib/staff-question.mjs';
 
 function parseJson(raw) {
  const text = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -53,12 +53,13 @@ function usableMessage(message) {
  return !!text || (Array.isArray(message.attachments) && message.attachments.length > 0);
 }
 
-export async function answerQuestion({ messages, notes, complete }) {
+export async function answerQuestion({ messages, notes, complete, manual = false }) {
  if (!Array.isArray(messages) || !messages.length) throw new Error('Send a customer message.');
  if (messages.some(message => !usableMessage(message))) throw new Error('Send a customer message.');
  const latest = messages.filter(customerTurn).at(-1);
  if (!latest || !['user', 'assistant'].includes(latest.role)) throw new Error('Send a customer message.');
- const prompt = pricingPrompt(notes, { followUp: latest.role === 'assistant' });
+ const allowStaffQuestion = !manual && latest.role === 'user' && messages.every(customerTurn);
+ const prompt = pricingPrompt(notes, { followUp: latest.role === 'assistant', allowStaffQuestion });
  const sent = [{ role: 'system', content: prompt }, ...messages.map(modelMessage)];
  let raw = await complete(sent);
  let parsed = parseJson(raw);
@@ -72,17 +73,6 @@ export async function answerQuestion({ messages, notes, complete }) {
   reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
   if (asksToBook(reply)) reply = withoutBookingAsk(reply);
  }
- if (reply && latest.role === 'user' && !asksJobDuration(customerText) && !intakeForm(customerText) && !/[?]/.test(reply) && !/\$\s*\d/.test(reply)) {
-  raw = await complete([...sent, { role: 'assistant', content: JSON.stringify(parsed) }, { role: 'user', content: 'Rewrite the reply as the same JSON. If this reply only acknowledges a settled service choice, and the customer sounds ready to move forward, add one short question about what day works in that same reply. If they asked a question, want a quote before deciding, plan to walk in, or are signing off, keep the reply focused on that and skip the invitation. Use we, not I. For PPF or vinyl, ask about a consultation. If they already named a day, a part of a day, a weekend, or the soonest opening, do not ask for a day. If a service option is still unknown, ask about that instead of a day. Do not repeat the vehicle, price, coverage, or contact details. Do not say a visit is booked.' }]);
-  parsed = parseJson(raw);
-  reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
-  if (unresolvedChoice(reply) && asksToBook(reply) && !wantsVisit(customerText)) reply = withoutBookingAsk(reply);
- }
- if (reply && asksJobDuration(customerText) && defersJobDuration(reply)) {
-  raw = await complete([...sent, { role: 'assistant', content: raw }, { role: 'user', content: 'Rewrite the reply as the same JSON. They asked how long the work takes. Answer with the duration range for the service and scope already discussed. These ranges already include extra allowance. Do not add another buffer, and do not promise a finish or pickup time. Do not say you will check with the installer or get back to them. Say we, not I.' }]);
-  parsed = parseJson(raw);
-  reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
- }
  const missingPhoto = messages.some(message => message.photoMissing);
  if (reply && missingPhoto && asksToResendPhoto(reply)) {
   raw = await complete([...sent, { role: 'assistant', content: raw }, { role: 'user', content: 'Rewrite the reply as the same JSON. A photo was mentioned but the file did not sync. Do not say you saw a photo. Do not ask the customer to send, resend, or attach a photo. Continue from the text already in the conversation. Say we, not I.' }]);
@@ -91,6 +81,7 @@ export async function answerQuestion({ messages, notes, complete }) {
   if (asksToResendPhoto(reply)) reply = withoutPhotoResend(reply);
  }
  if (!reply) throw new Error('The model returned an empty reply.');
- const nextActor = parsed?.nextActor === 'lux' || parsed?.nextActor === 'customer' ? parsed.nextActor : '';
- return { reply, citations: attachCitations(parsed, notes), nextActor };
+ const staffQuestion = allowStaffQuestion ? cleanStaffQuestion(parsed?.staffQuestion) : '';
+ const nextActor = staffQuestion || parsed?.nextActor === 'lux' ? 'lux' : parsed?.nextActor === 'customer' ? 'customer' : '';
+ return { reply, citations: attachCitations(parsed, notes), nextActor, staffQuestion };
 }

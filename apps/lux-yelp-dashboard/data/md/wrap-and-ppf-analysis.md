@@ -1,6 +1,6 @@
 # Wrap and PPF
 
-Give the exact price when a bullet names that product, film, and vehicle. When the row is missing, give the nearest prices in this file as an approximate range and say the vehicle can change it. Always include a number. Do not tell a customer the shop orders material with a dealer discount.
+Give the exact price when a bullet names that product, film, and vehicle. When the row is missing, give the nearest prices in this file as an approximate range and say the vehicle can change it. Use these prices when the customer asks for a quote or price. Do not tell a customer the shop orders material with a dealer discount.
 
 ## Definitions
 

@@ -12,6 +12,7 @@ import {migrateVerified} from '../conversation-understanding.mjs';
 import {handleCustomerTurn} from './customer-turn.mjs';
 import {attachmentsOf, customerPhotoMessage} from '../chat-messages.mjs';
 import {createActivity, recordGhlCall} from '../agent-activity.mjs';
+import {cleanStaffQuestion} from '../staff-question.mjs';
 export const BUSINESS='0-r19KGUxshc2l7Z2_8alw',DUMMY='B52nzYD7y32zFGBgrN5S2g';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const tag=lead=>'lux-yelp-'+hash(lead).slice(0,24);
@@ -32,7 +33,7 @@ function rememberedMessage(event, at){
 function modelView(messages){
  return (messages||[]).map(message=>({role:message.role, content:message.content||'', ...(message.attachments?.length?{attachments:message.attachments}:{}), ...(message.photoMissing?{photoMissing:true}:{})}));
 }
-export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms)),onActivity,callSource,activityScope,activityDeployment,holdBooking=false,beforeCommit,afterCommit}={}){
+export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms)),onActivity,onStaffCheck,callSource,activityScope,activityDeployment,holdBooking=false,beforeCommit,afterCommit}={}){
  const source=fingerprint(pricing);
  let activity=null;
  const api=(path,method,body)=>recordGhlCall(rawApi,activity,path,method,body,callSource);
@@ -306,7 +307,10 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
     j.phase=approved&&candidate.reply.trim()?'ready':'handoff';
    }else j.phase='ready';
    if(j.phase==='ready'){
-    j.reply=candidate.reply;j.obligation=obligationFor({nextActor:candidate.nextActor,handoff:!!candidate.handoff,text:candidate.reply}).obligation;j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
+    j.reply=candidate.reply;
+    j.staffQuestion=cleanStaffQuestion(candidate.staffQuestion);
+    j.obligation=obligationFor({nextActor:j.staffQuestion?'lux':candidate.nextActor,handoff:!!candidate.handoff,text:candidate.reply}).obligation;
+    j.nonce=randomUUID();s.pending.phase='awaiting-yelp-send';s.pending.replyHash=hash(j.reply);s.pending.agentJob=key;
    }else{s.processedEventIds.push(e.eventId);delete s.pending;}
    await save(c,s,{contact:!j.availabilityOnly});
    // A manual reply may have cancelled this draft while it was being written.
@@ -359,10 +363,14 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
   if(!await store.transition(key,'ready','sending'))return suppressed(j.leadId,'Send already started');
   return {action:'reply',reply:j.reply,lead_id:j.leadId,event_id:j.eventId,job_key:key,agent_version:VERSION};
  }
+ function notifyStaff(j){
+  if(mode!=='production'||j.leadId===DUMMY||!j.staffQuestion||!onStaffCheck)return;
+  try{onStaffCheck(j);}catch{console.error('Could not start the staff SMS alert.');}
+ }
  async function finish(input){
   const key='agent-job:'+hash(JSON.stringify([BUSINESS,input.leadId,input.eventId])),j=await store.get(key);
   if(!j||String(j.contactId||'')!==String(input.contactId||'')||input.reply!==j.reply||!(input.yelpSuccess===true||input.yelpMessageId))throw Error('Yelp send receipt does not match the staged reply');
-  if(j.phase==='sent')return {recorded:true,duplicate:true};if(j.phase!=='sending')throw Error('Send was not authorized');
+  if(j.phase==='sent'){notifyStaff(j);return {recorded:true,duplicate:true};}if(j.phase!=='sending')throw Error('Send was not authorized');
   const {c,s}=await loadJob(j);
   if(!s.processedEventIds.includes(j.eventId)){
    if(s.pending?.agentJob!==key)throw Error('Pending receipt mismatch');
@@ -371,7 +379,9 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
   }
   j.phase='sent';j.sentAt=now();await store.set(key,j);await snapshot(j,s,'Replied');
   if(!s.humanOwned&&store.resolvePassiveNotice)await store.resolvePassiveNotice(j.leadId,j.eventId);
-  await store.release('agent-lock:'+j.leadId,key);return {recorded:true,version:VERSION};
+  await store.release('agent-lock:'+j.leadId,key);
+  notifyStaff(j);
+  return {recorded:true,version:VERSION};
  }
  return {prepare,authorize,finish};
 }

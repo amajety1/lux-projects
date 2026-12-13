@@ -1,12 +1,12 @@
 import {SERVICES, bookingAction, bookingResult, dateHasPassed, formatWhen, parts, zonedTimeToUtc} from '../scheduling.mjs';
 import {applyUnderstanding, emptyVerified, interpretRequest, parseModelJson, replyGuard, replyRequest, toolResult} from '../conversation-understanding.mjs';
-import {asksJobDuration, defersJobDuration} from '../job-duration.mjs';
+import {cleanStaffQuestion} from '../staff-question.mjs';
 
 const notice = {sender: 'yelp', ghlAutomations: false, status: 'not-requested'};
 
 function resultOf(reply, action) {
  const handoff = !!reply.handoff;
- return {status: 'awaiting_human_review', candidate: {action: 'reply', reply: reply.reply, handoff, handoffReason: reply.handoffReason || action.schedule?.diagnostics?.summary || action.schedule?.detail || '', nextActor: reply.nextActor || action.nextActor || 'customer', understood: {}, evidence: []}, attempts: [{review: {pass: true, failures: [], evidence: 'scheduling-model'}}]};
+ return {status: 'awaiting_human_review', candidate: {action: 'reply', reply: reply.reply, handoff, handoffReason: reply.handoffReason || action.schedule?.diagnostics?.summary || action.schedule?.detail || '', nextActor: reply.nextActor || action.nextActor || 'customer', staffQuestion: reply.staffQuestion || '', understood: {}, evidence: []}, attempts: [{review: {pass: true, failures: [], evidence: 'scheduling-model'}}]};
 }
 function failedSchedule(summary) {
  return {needed: true, booked: false, phase: 'failed', detail: summary, diagnostics: {kind: 'interpretation-failed', summary}, missing: [], declined: {phone: false, email: false}, appointment: null, notification: notice};
@@ -44,7 +44,7 @@ async function readReply(complete, messages) {
   failed.replyFailure = 'malformed-output';
   throw failed;
  }
- return reply;
+ return {reply, staffQuestion: cleanStaffQuestion(parsed?.staffQuestion)};
 }
 function continuation(action, extra) {
  if (extra.appointmentId) return extra.purpose ? `You're booked for a ${extra.purpose} on ${extra.when || 'that time'}.` : `You're booked for ${extra.when || 'that time'}.`;
@@ -71,7 +71,7 @@ function continuation(action, extra) {
   return `We can do ${times}.${more} Any of those work?`;
  }
  if (action.type === 'availability-empty') return `Nothing open on ${windowText(action.schedule?.availability?.searched)}.`;
- if (action.type === 'availability-error') return "We couldn't pull the calendar, so we don't know what's open. The lookup failed. That's not a full day.";
+ if (action.type === 'availability-error') return "We couldn't load the calendar just now.";
  if (action.type === 'availability-clarify') return action.schedule?.availability?.clarification || 'Which day?';
  if (action.type === 'outside-horizon') return 'We can only book up to four weeks ahead. That date is outside our booking window.';
  if (action.type === 'calendar-unavailable') return "We can't see the calendar right now, so we haven't held a time.";
@@ -88,22 +88,23 @@ async function safeReply(complete, messages, action, extra) {
  const booking = toolResult(action, extra);
  const request = replyRequest({messages, booking, priceDraft: extra.priceDraft || ''});
  const guard = text => replyGuard(text, {appointmentId: extra.appointmentId || '', availability: booking.availability, photoMissing: (messages || []).some(message => message.photoMissing)});
- let reply = '';
+ const generated = (written, source) => {
+  const staffQuestion = extra.appointmentId ? '' : written.staffQuestion;
+  return {reply: written.reply, staffQuestion, failure: null, handoff: !!action.handoff, nextActor: staffQuestion ? 'lux' : action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || '', source, trigger: ''};
+ };
+ let written = {reply: '', staffQuestion: ''};
  let failure = null;
- try { reply = await readReply(complete, request); }
+ try { written = await readReply(complete, request); }
  catch (error) { failure = classifyReplyFailure(error); }
- const durationAsk = asksJobDuration([...(messages || [])].reverse().find(message => message.role === 'user')?.content || '');
- if (!failure && durationAsk && defersJobDuration(reply)) failure = {kind: 'reply-guard', summary: 'They asked how long the work takes. Answer with the job duration range already in these instructions. Do not say you will check with the installer or get back to them.'};
  if (!failure) {
-  const problem = guard(reply);
+  const problem = guard(written.reply);
   if (problem) failure = {kind: 'reply-guard', summary: problem};
  }
  if (failure && failure.kind !== 'timeout') {
   try {
-   const rewritten = await readReply(complete, [...request, {role: 'assistant', content: reply || '(empty)'}, {role: 'user', content: `Rewrite the customer reply as one JSON object. Answer only the latest message, like someone at the shop texting. Say we, not I. Do not restate the vehicle, film, price, coverage, exclusions, or contact details unless that fact changed, the customer asked, or it is the missing detail. ${failure.summary} appointmentId is ${extra.appointmentId || 'absent'}.`}]);
-   const problem = guard(rewritten);
-   if (!problem && !deniesConfirmation(rewritten)) return {reply: rewritten, failure: null, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || '', source: 'rewrite', trigger: ''};
-   reply = rewritten;
+   const rewritten = await readReply(complete, [...request, {role: 'assistant', content: JSON.stringify(written)}, {role: 'user', content: `Rewrite the customer reply as one JSON object. Answer only the latest message, like someone at the shop texting. Say we, not I. Do not restate the vehicle, film, price, coverage, exclusions, or contact details unless that fact changed, the customer asked, or it is the missing detail. ${failure.summary} appointmentId is ${extra.appointmentId || 'absent'}.`}]);
+   const problem = guard(rewritten.reply);
+   if (!problem && !deniesConfirmation(rewritten.reply)) return generated(rewritten, 'rewrite');
    failure = {kind: 'reply-guard', summary: problem || 'The reply denied the appointment without using the tool result.'};
   } catch (error) {
    const next = classifyReplyFailure(error);
@@ -111,7 +112,7 @@ async function safeReply(complete, messages, action, extra) {
   }
  }
  const grounded = continuation(action, extra);
- if (!failure && !(grounded && deniesConfirmation(reply))) return {reply, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: action.schedule?.diagnostics?.summary || '', source: 'model', trigger: ''};
+ if (!failure && !(grounded && deniesConfirmation(written.reply))) return generated(written, 'model');
  if (!failure) failure = {kind: 'reply-guard', summary: 'The reply denied the appointment without using the tool result.'};
  if (grounded) return {reply: grounded, failure, handoff: !!action.handoff, nextActor: action.nextActor || 'customer', handoffReason: failure.summary, source: 'fallback', trigger: failure.summary || ''};
  return {reply: 'We couldn’t check that just now.', failure, handoff: true, nextActor: 'lux', handoffReason: failure.summary || '', source: 'fallback', trigger: failure.summary || ''};

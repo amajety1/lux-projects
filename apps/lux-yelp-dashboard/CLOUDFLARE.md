@@ -30,6 +30,19 @@ Store secrets in Cloudflare Worker settings, never in GitHub or build variables:
 The password hash uses PBKDF2-SHA256 with 100,000 iterations and a 32-byte output.
 Deployments preserve existing runtime secrets.
 
+## Staff text alerts
+
+Create a separate Zapier automation with a Webhooks by Zapier Catch Hook and an
+SMS action connected to Lux's SMS provider. Map the hook's `to` and `message`
+fields to the recipient and text. The text already includes the direct Yelp chat
+link. Use a shop employee's number, including the country code, and store it as
+`YELP_STAFF_SMS_TO`. Store the Catch Hook URL as `YELP_STAFF_SMS_HOOK`.
+
+A newly delivered production reply that asks staff to verify an unanswered
+question triggers the hook. The Worker records one dispatch per Yelp event in
+D1. A successful hook response means Zapier accepted the request. Use Zapier's
+run history to verify the SMS action and inspect any delivery failures.
+
 The initial standalone configuration keeps both automated sending and manual
 Yelp delivery in test mode. The existing Zapier endpoints continue to target the
 original deployment until a deliberate cutover. Do not enable either sending

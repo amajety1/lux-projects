@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {cre
 import {createWorkflow,BUSINESS,DUMMY} from '../lib/yelp-agent/workflow.mjs';
 import {LOCATION} from '../lib/yelp-agent/ghl-client.mjs';
 import {SERVICES,parsePreference} from '../lib/scheduling.mjs';
+import {draftWithNotes} from '../chatbot/draft.mjs';
 function formAnswers(text){return [...String(text||'').matchAll(/Question:\s*([\s\S]*?)\s*Answer:\s*([\s\S]*?)(?=\s*Question:|$)/g)].map(match=>match[2].trim());}
 function mockInterpret(messages){
  const body=JSON.parse(messages.at(-1).content);
@@ -64,7 +65,7 @@ function mockScheduleReply(messages){
 const pricing='Approved retail source. '.repeat(8)+'Roof panel wrap is $400.';
 const candidate={action:'reply',reply:'A gloss-black roof wrap is typically about $400.',handoff:false,handoffReason:'',understood:{vehicle:'Civic',request:'roof wrap',scope:'roof',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'roof wrap'}]};
 const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUMER',text:'Gloss black roof wrap for a Civic?'};
- function setup({draft=candidate,audit=true,mode='test',complete,produce,now,onActivity}={}){
+ function setup({draft=candidate,audit=true,mode='test',complete,produce,now,onActivity,onStaffCheck}={}){
  const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[],apiLog=[],prompts=[];let calls=0;
  const control={misses:0,replace:null};
  const api=async(path,method='GET',body)=>{
@@ -97,7 +98,7 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
  };
  const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async listIncoming(lead){return [...values.entries()].filter(([k,v])=>String(k).startsWith('incoming:')&&v?.leadId===lead).map(([,v])=>structuredClone(v));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async completeDraft(k,v){const current=values.get(k);if(!current||current.phase!=='preparing')return false;values.set(k,structuredClone(v));return true;},async attention(lead){return queue.get(lead);},async saveAttention(lead,item){queue.set(lead,structuredClone(item));},async insertAttention(lead,item){if(!queue.has(lead))queue.set(lead,structuredClone(item));},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
- const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async messages=>{calls++;const system=String(messages?.[0]?.content||'');prompts.push(system+'\n'+(messages.at(-1)?.content||''));if(system.includes('LUX_INTERPRET_V1')){if(control.interpret)return await control.interpret(messages);return JSON.stringify(mockInterpret(messages));}if(system.includes('LUX_SCHEDULE_REPLY_V1')){if(control.replyModel)return await control.replyModel(messages);return JSON.stringify(mockScheduleReply(messages));}return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{}),...(onActivity?{onActivity}:{})});
+ const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async messages=>{calls++;const system=String(messages?.[0]?.content||'');prompts.push(system+'\n'+(messages.at(-1)?.content||''));if(system.includes('LUX_INTERPRET_V1')){if(control.interpret)return await control.interpret(messages);return JSON.stringify(mockInterpret(messages));}if(system.includes('LUX_SCHEDULE_REPLY_V1')){if(control.replyModel)return await control.replyModel(messages);return JSON.stringify(mockScheduleReply(messages));}return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{}),...(onActivity?{onActivity}:{}),onStaffCheck});
  return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control,prompts};
 }
 test('exact candidate -> single authorization -> confirmed receipt; retries never send twice',async()=>{
@@ -114,6 +115,38 @@ test('semantic reviewer failure delivers internal draft and suppresses customer 
  const x=setup({produce:async()=>{n++;return n===1?{status:'needs_review',reason:'Reply could not be verified',candidate,attempts:[{review:{pass:false,failures:['Incorrect scope'],evidence:'test'}}]}:{status:'awaiting_human_review',candidate,attempts:[{review:{pass:true,failures:[],evidence:'test'}}]};}});
  assert.equal((await x.w.prepare(event)).action,'stop');assert.ok(x.queue.get(DUMMY));assert.equal(x.contacts[0].tags.includes('lux-yelp-human'),false);assert.equal(x.snapshots.at(-1).messages.length,1);
  assert.equal((await x.w.prepare({...event,eventId:'after-review-failure',text:'What about the doors?'})).action,'reply');
+});
+test('a warranty check alerts staff after Yelp delivery while a thank-you keeps Lux owing the answer',async()=>{
+ const alerts=[];
+ const question='What warranties come with the tint films?';
+ const text="We'll check which films have a warranty and what's covered.";
+ const x=setup({mode:'production',onStaffCheck:job=>alerts.push(job),produce:({messages})=>draftWithNotes({
+  messages,notes:[],fingerprint:'test',model:'test',
+  complete:async()=>JSON.stringify(messages.at(-1).content===question
+   ? {reply:text,staffQuestion:question,nextActor:'lux'}
+   : {reply:"You're welcome!",staffQuestion:'',nextActor:'lux'}),
+ })});
+ x.control.interpret=async()=>JSON.stringify({scheduling:false});
+ const lead={...event,leadId:'staff-alert-warranty-test'};
+ const p=await x.w.prepare({...lead,text:question});
+ const plan=JSON.parse(p.plan_json);
+ assert.equal(plan.reply,text);
+ assert.equal((await x.store.get(plan.job_key)).obligation,'lux');
+ assert.equal((await x.w.authorize(plan.job_key)).reply,text);
+ const receipt={leadId:lead.leadId,eventId:lead.eventId,contactId:p.contact_id,reply:text};
+ await assert.rejects(x.w.finish(receipt));
+ assert.deepEqual(alerts,[]);
+ await x.w.finish({...receipt,yelpSuccess:true});
+ assert.equal(alerts.length,1);
+ assert.equal(alerts[0].phase,'sent');
+ assert.equal(alerts[0].staffQuestion,question);
+
+ const thanks=await x.w.prepare({...lead,eventId:'thanks',text:'Thanks!'});
+ const thanksPlan=JSON.parse(thanks.plan_json);
+ assert.equal((await x.store.get(thanksPlan.job_key)).obligation,'lux');
+ await x.w.authorize(thanksPlan.job_key);
+ await x.w.finish({...receipt,eventId:'thanks',reply:thanksPlan.reply,yelpSuccess:true});
+ assert.equal(alerts.length,1);
 });
 test('a useful price plus handoff can send once, and the next customer message is automatic',async()=>{
  const x=setup({draft:{...candidate,handoff:true,handoffReason:'Customer requests same-day availability'}}),p=await x.w.prepare(event);assert.equal(p.action,'reply');const key=JSON.parse(p.plan_json).job_key;

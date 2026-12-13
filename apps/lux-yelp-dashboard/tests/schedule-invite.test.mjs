@@ -15,13 +15,11 @@ const prior = [
  {role: 'assistant', content: 'PUREMAX Carbon is $250, MEGAMAX Nano Ceramic is $400, and LLUMAR IRX Nano Ceramic is $500. Which film would you like?'},
 ];
 
-test('the quote prompt invites a day only after the choice is settled', () => {
+test('the quote prompt treats an invitation as optional once the customer is ready', () => {
  const prompt = pricingPrompt(notes);
- assert.match(prompt, /do not stop at an acknowledgment/i);
- assert.match(prompt, /ask what day works/i);
- assert.match(prompt, /consultation/i);
+ assert.match(prompt, /when the customer sounds ready to arrange a visit, you may ask what day works/i);
+ assert.match(prompt, /consultation for PPF or vinyl/i);
  assert.match(prompt, /only researching or not ready/i);
- assert.match(prompt, /does not book anything/i);
  assert.match(prompt, /say "we", not "I"/);
  const interpret = interpretRequest({messages: [], verified: {}, now: new Date('2026-12-08T15:00:00.000Z')})[0].content;
  assert.match(interpret, /not consent to book/);
@@ -58,28 +56,23 @@ test('an open scope question does not also ask for a day', async () => {
  assert.doesNotMatch(result.reply, /what day/i);
 });
 
-test('accepting a film in different words invites a day and does not recap the quote', async () => {
- const accepts = ['magamax', 'yeah the middle one', 'megamax please', 'the $400 film'];
- const invites = [
-  'Got it, MEGAMAX it is. What day works to bring it in? We can check openings around that.',
-  'MEGAMAX works. What day is good for us to look?',
-  'We can do MEGAMAX. What day works for you?',
-  'MEGAMAX it is. What day should we look at?',
+test('a film choice preserves a natural acknowledgment or invitation as written', async () => {
+ const choices = [
+  ['magamax', 'Got it, MEGAMAX it is.'],
+  ['yeah the middle one', 'MEGAMAX works. What day is good for us to take a look?'],
  ];
- for (const [index, text] of accepts.entries()) {
+ for (const [text, reply] of choices) {
   let calls = 0;
   const result = await answerQuestion({
    messages: [...prior, {role: 'user', content: text}],
    notes,
    complete: async () => {
     calls += 1;
-    if (calls === 1) return JSON.stringify({reply: 'Got it, MEGAMAX it is.', citations: []});
-    return JSON.stringify({reply: invites[index], citations: []});
+    return JSON.stringify({reply, citations: []});
    },
   });
-  assert.equal(calls, 2, text);
-  assert.match(result.reply, /what day/i);
-  assert.match(result.reply, /\b(?:we|us)\b/i);
+  assert.equal(calls, 1, text);
+  assert.equal(result.reply, reply);
   assert.doesNotMatch(result.reply, /\$250|civic|phone number|sunroof|booked/i);
  }
 });
@@ -105,7 +98,7 @@ test('a research question and a not-ready reply do not get another booking invit
  assert.doesNotMatch(waiting.reply, /what day works/i);
 });
 
-test('a settled consultation asks for a consultation day', async () => {
+test('a consultation invitation is kept when the customer is ready', async () => {
  const result = await answerQuestion({
   messages: [
    {role: 'user', content: 'How much is a full front PPF on a Civic?'},
@@ -113,11 +106,7 @@ test('a settled consultation asks for a consultation day', async () => {
    {role: 'user', content: 'yes lets do the full front'},
   ],
   notes,
-  complete: async sent => {
-   const last = sent.at(-1).content;
-   if (/settled service choice/i.test(last)) return JSON.stringify({reply: 'Full front it is. What day works for a consultation?', citations: []});
-   return JSON.stringify({reply: 'Full front it is.', citations: []});
-  },
+  complete: async () => JSON.stringify({reply: 'Full front it is. What day works for a consultation?', citations: []}),
  });
  assert.match(result.reply, /consultation/i);
  assert.doesNotMatch(result.reply, /\$2000|civic/i);

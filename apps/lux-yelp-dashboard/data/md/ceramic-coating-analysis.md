@@ -1,6 +1,6 @@
 # Ceramic coating
 
-Give the exact price when a bullet names that package and vehicle class. For an SUV XL or a pickup, start from that package's SUV price and say a larger vehicle can cost more. Always include a number.
+Give the exact price when a bullet names that package and vehicle class. For an SUV XL or a pickup, start from that package's SUV price and say a larger vehicle can cost more. Use these prices when the customer asks for a quote or price.
 
 Source page: https://luxgaragedmv.com/detailing-services/#ceramic-coating
 

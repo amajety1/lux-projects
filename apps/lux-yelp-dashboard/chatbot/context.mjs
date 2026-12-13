@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JOB_DURATION } from '../lib/job-duration.mjs';
+import { STAFF_QUESTION_GUIDANCE } from '../lib/staff-question.mjs';
 
 const notesDir = join(dirname(fileURLToPath(import.meta.url)), '../data/md');
 
@@ -22,11 +23,13 @@ export function verifyCitation(quote, note) {
  return parts.length > 0 && parts.every(part => hay.includes(part));
 }
 
-export function pricingPrompt(notes, { followUp = false } = {}) {
+export function pricingPrompt(notes, { followUp = false, allowStaffQuestion = !followUp } = {}) {
  const body = notes.map(note => `FILE ${note.file}\n${note.text.trim()}`).join('\n\n');
  const turn = followUp
   ? `The latest message is already from Lux Garage, and the customer has not replied. This is a follow-up to that message. Stay on the decision it asked them to make, and remind them of that offer in one casual sentence. Do not ask a new question about the job, such as shade, film, windows, a day, or a visit, before they answer. Do not assume they agreed. Do not repeat the vehicle. Do not use an em dash or a canned opener. Do not add a price that was not already in the conversation. Do not mention their phone or email.`
-  : `Answer the latest customer message. Use earlier Lux messages as already sent. On the first quote, give the exact price when a bullet names the film, package, or vehicle they asked about and that price was not already sent. When that exact row is missing, give an approximate range from the nearest prices in the notes and say the vehicle or scope can change it. Include a dollar amount when the customer still needs a price. After a price, vehicle, film, coverage, or exclusion was already sent, do not restate it unless it changed or the customer asked. Do not say you have their phone or email. While a needed option is still unknown, such as which windows, which film, or which surface, ask only about that. Do not ask for a day yet. A Yelp form is a quote, so do not ask for a day on that first reply. When the customer just settled a service choice and sounds ready to move forward, do not stop at an acknowledgment. Briefly accept the choice and ask what day works, or ask about a consultation for PPF or vinyl. If they already shared when they want to come in, use that context. Answer any outstanding question first, including whether we need to see the vehicle before giving a firm price. If they need a quote before deciding, are only researching or not ready, say they will walk in, or sign off, skip the booking invitation. Asking what day works does not book anything.`;
+  : `Answer the latest customer message. For price questions, use the exact price when the notes cover the vehicle and work. If only a comparable price is known, give a grounded estimate and explain what could change it. A question about another topic does not need a price. Use earlier Lux messages as context. Repeat a detail when it changes or the customer asks for it.
+
+Ask one useful question when the answer depends on a missing detail. A Yelp form is a quote request, so focus its first reply on the service and estimate. When the customer sounds ready to arrange a visit, you may ask what day works, or invite a consultation for PPF or vinyl. Use any dates they already gave. If they are only researching or not ready, need a quote first, mention a walk-in, or sign off, answer the question or acknowledge the plan and stop.`;
  return `You write the next Lux Garage text. The pricing notes below are the only source of prices and shop facts.
 
 Read the messages in order. Assistant messages are texts Lux already sent. A message that begins with "Staff note:" is private direction, not the customer. Answer the latest message directly. Do not open with a recap of facts the customer already has. When a customer message includes an image, use what is visible in it. When a message says a photo was sent but no image is attached, the file did not sync. Do not say you saw it, and do not ask the customer to send it again.
@@ -39,7 +42,9 @@ ${JOB_DURATION}
 
 Set nextActor to "lux" when Lux still owes the next action. That includes a scheduling check, an availability check, and any acknowledgment that we will look something up or get back to the customer. Set nextActor to "customer" when the customer owes the next response, including after a price or a question.
 
-Return JSON only: {"reply": string, "nextActor": "customer" or "lux", "citations": [{"file": string, "quote": string}]}
+${allowStaffQuestion ? STAFF_QUESTION_GUIDANCE : 'Set staffQuestion to an empty string.'}
+
+Return JSON only: {"reply": string, "nextActor": "customer" or "lux", "staffQuestion": string, "citations": [{"file": string, "quote": string}]}
 Each quote must be one verbatim passage from the named file that supports a price or claim in the reply. Use the file name exactly as given.
 
 ${body}`;

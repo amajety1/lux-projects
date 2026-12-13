@@ -102,6 +102,43 @@ test('an inbox draft follows Lux instead of answering the form again', async () 
  assert.doesNotMatch(prompt, /Include a dollar amount when the customer still needs a price/);
 });
 
+test('an unanswered warranty question keeps the honest reply and gives staff the question', async () => {
+ const messages = [
+  { role: 'assistant', content: 'PUREMAX, MEGAMAX and LLUMAR IRX are available.' },
+  { role: 'user', content: 'How long is the warranty on each of those films?' },
+ ];
+ const reply = "We’ll check with the installer and get back to you with the warranty details.";
+ const staffQuestion = 'What is the warranty on PUREMAX, MEGAMAX and LLUMAR IRX tint?';
+ let calls = 0;
+ const draft = await draftWithNotes({
+  messages, notes, fingerprint: 'test', model: 'test',
+  complete: async () => {
+   assert.equal(++calls, 1, 'A question about warranty length should not trigger an installation estimate rewrite.');
+   return JSON.stringify({reply, nextActor: 'customer', staffQuestion, citations: []});
+  },
+ });
+ assert.equal(draft.candidate.reply, reply);
+ assert.equal(draft.candidate.nextActor, 'lux');
+ assert.equal(draft.candidate.staffQuestion, staffQuestion);
+ const thanks = await answerQuestion({
+  messages: [...messages, { role: 'assistant', content: reply }, { role: 'user', content: 'thanks' }],
+  notes,
+  complete: async () => JSON.stringify({reply: 'You’re welcome!', nextActor: 'lux', staffQuestion: '', citations: []}),
+ });
+ assert.equal(thanks.reply, 'You’re welcome!');
+ assert.equal(thanks.nextActor, 'lux');
+ assert.equal(thanks.staffQuestion, '');
+});
+
+test('manual drafts and follow-up drafts cannot raise a new staff question', async () => {
+ const customer = { role: 'user', content: 'Does MEGAMAX come with a warranty?' };
+ const complete = async () => JSON.stringify({reply: 'We’ll check the warranty details.', staffQuestion: 'What does the warranty cover?'});
+ const manual = await draftWithNotes({messages: [customer], notes, complete, manualDraft: {instructions: '', currentDraft: ''}});
+ const followUp = await answerQuestion({messages: [customer, {role: 'assistant', content: 'We’ll check.'}], notes, complete});
+ assert.equal(manual.candidate.staffQuestion, '');
+ assert.equal(followUp.staffQuestion, '');
+});
+
 function formMessage() {
  return 'Question: What kind of service are you looking for?\nAnswer: Tint application';
 }

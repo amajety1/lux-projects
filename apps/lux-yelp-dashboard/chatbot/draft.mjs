@@ -13,13 +13,14 @@ export function messagesForDraft(messages, manualDraft) {
 }
 
 export async function draftWithNotes({ messages, notes, complete, fingerprint, model, manualDraft, version = 'notes-answer-v1' }) {
- const result = await answerQuestion({ messages: messagesForDraft(messages, manualDraft), notes, complete });
+ const result = await answerQuestion({ messages: messagesForDraft(messages, manualDraft), notes, complete, manual: !!manualDraft });
  const candidate = {
   action: 'reply',
   reply: result.reply,
   handoff: false,
   handoffReason: '',
   nextActor: result.nextActor === 'lux' || result.nextActor === 'customer' ? result.nextActor : '',
+  staffQuestion: result.staffQuestion,
   understood: {},
   evidence: result.citations.map(item => ({ quote: item.quote, application: item.file, verified: item.verified })),
  };

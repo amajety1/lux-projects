@@ -1,6 +1,6 @@
 # Detailing
 
-Give the exact price when a bullet names that package and vehicle class. When the class is missing, give the nearest listed prices as an approximate range. Always include a number. Included work is part of that package price.
+Give the exact price when a bullet names that package and vehicle class. When the class is missing, give the nearest listed prices as an approximate range. Use these prices when the customer asks for a quote or price. Included work is part of that package price.
 
 Vehicle classes in this file: Coupe, Sedan, SUV, SUV XL.
 
