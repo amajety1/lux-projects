@@ -32,16 +32,18 @@ Deployments preserve existing runtime secrets.
 
 ## Staff text alerts
 
-Create a separate Zapier automation with a Webhooks by Zapier Catch Hook and an
-SMS action connected to Lux's SMS provider. Map the hook's `to` and `message`
-fields to the recipient and text. The text already includes the direct Yelp chat
-link. Use a shop employee's number, including the country code, and store it as
-`YELP_STAFF_SMS_TO`. Store the Catch Hook URL as `YELP_STAFF_SMS_HOOK`.
+Store the intended staff recipient's phone in international format as
+`YELP_STAFF_SMS_TO`, and the matching HighLevel contact ID as
+`YELP_STAFF_SMS_CONTACT_ID`. The Lux location needs an SMS sender. Its private
+integration must have `contacts.readonly` and `conversations/message.write`.
+The Worker checks the contact's location, phone, and Do Not Disturb settings
+before sending.
 
-A newly delivered production reply that asks staff to verify an unanswered
-question triggers the hook. The Worker records one dispatch per Yelp event in
-D1. A successful hook response means Zapier accepted the request. Use Zapier's
-run history to verify the SMS action and inspect any delivery failures.
+A confirmed production Yelp reply that asks staff to verify an unanswered
+question calls HighLevel directly with the question and the Yelp chat link.
+The Worker records one dispatch per Yelp event in D1. A returned message ID
+means HighLevel accepted the request. HighLevel Conversations shows whether
+the SMS reached the recipient.
 
 The initial standalone configuration keeps both automated sending and manual
 Yelp delivery in test mode. The existing Zapier endpoints continue to target the

@@ -1,13 +1,6 @@
 import {BUSINESS, DUMMY, hash} from './yelp-reply-policy.mjs';
-
-function zapierCatchHook(value) {
- try {
-  const url = new URL(value);
-  if (url.origin === 'https://hooks.zapier.com' && !url.username && !url.password &&
-      !url.search && !url.hash && /^\/hooks\/catch\/\d+\/[\w-]+\/?$/.test(url.pathname)) return url.href;
- } catch { /* Missing or invalid staff connection. */ }
- return '';
-}
+import {formatPhone} from './customer-contact.mjs';
+import {LOCATION} from './yelp-agent/ghl-client.mjs';
 
 function staffQuestion(text) {
  return text
@@ -21,43 +14,52 @@ function staffQuestion(text) {
   .trim().slice(0, 210).trim();
 }
 
-export async function sendStaffSms({db, job, postedAt = '', hook, phone, transport = fetch}) {
+export async function sendStaffSms({db, api, job, phone, contactId}) {
  if (job?.phase !== 'sent' || job.leadId === DUMMY ||
      typeof job.leadId !== 'string' || !/^[-_A-Za-z0-9]{1,100}$/.test(job.leadId) ||
      typeof job.eventId !== 'string' || !job.eventId.trim() || job.eventId.length > 200 ||
      typeof job.staffQuestion !== 'string') return {status: 'ignored'};
  const question = staffQuestion(job.staffQuestion);
  if (!question) return {status: 'ignored'};
- const url = zapierCatchHook(hook);
  const to = typeof phone === 'string' ? phone.trim() : '';
- if (!url || !/^\+[1-9]\d{7,14}$/.test(to)) return {status: 'not-configured'};
+ const recipient = typeof contactId === 'string' ? contactId.trim() : '';
+ if (!/^[-_A-Za-z0-9]{1,100}$/.test(recipient) || !/^\+[1-9]\d{7,14}$/.test(to)) return {status: 'not-configured'};
 
  const alertId = 'staff-sms:' + hash(JSON.stringify([job.leadId, job.eventId]));
- const at = postedAt || job.sentAt || new Date().toISOString();
+ const prior = await db.prepare('SELECT key FROM cache WHERE key=?').bind(alertId).first();
+ if (prior) return {status: 'duplicate', alertId};
+ let contact;
+ try {
+  ({contact} = await api('/contacts/' + encodeURIComponent(recipient)));
+ } catch (error) {
+  return {status: 'recipient-check-failed', alertId, httpStatus: error?.status || 0};
+ }
+ if (contact?.id !== recipient || contact.locationId !== LOCATION || formatPhone(contact.phone) !== to) return {status: 'recipient-mismatch', alertId};
+ const smsDnd = contact.dndSettings?.SMS?.status;
+ if (contact.dnd === true || (smsDnd && smsDnd !== 'inactive')) return {status: 'recipient-do-not-disturb', alertId};
+
+ const at = job.sentAt || new Date().toISOString();
  const record = {status: 'dispatching', at};
  const claim = await db.prepare('INSERT INTO cache(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING')
   .bind(alertId, JSON.stringify(record)).run();
  if (!claim.meta.changes) return {status: 'duplicate', alertId};
 
  const conversationUrl = `https://biz.yelp.com/leads_center/${BUSINESS}/leads/${encodeURIComponent(job.leadId)}`;
- // Keep the full Yelp link in SMS by Zapier's 153-character message.
- const prefix = 'Lux Yelp: ';
- const available = 153 - prefix.length - 1 - conversationUrl.length;
- const summary = question.length <= available ? question : question.slice(0, Math.max(0, available - 3)).trimEnd() + '...';
- const message = available > 3 ? `${prefix}${summary}\n${conversationUrl}` : conversationUrl;
+ const message = `Lux Yelp: Please check and reply. ${question}\n${conversationUrl}`;
  let status = 'uncertain';
+ let messageId = '';
+ let httpStatus = 0;
  try {
-  const response = await transport(url, {
-   method: 'POST',
-   headers: {'Content-Type': 'application/json'},
-   body: JSON.stringify({alertId, to, message, conversationUrl}),
-   signal: AbortSignal.timeout(10000),
-   redirect: 'error',
-  });
-  if (response.ok) status = 'accepted';
-  else if (response.status >= 400 && response.status < 500 && response.status !== 408) status = 'failed';
- } catch { /* The hook may have accepted the request before the connection failed. */ }
+  const result = await api('/conversations/messages', 'POST', {type: 'SMS', contactId: recipient, toNumber: to, message, status: 'pending'});
+  if (typeof result?.messageId === 'string' && result.messageId) {
+   status = 'accepted';
+   messageId = result.messageId;
+  }
+ } catch (error) {
+  httpStatus = error?.status || 0;
+  if (httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408) status = 'failed';
+ }
  await db.prepare('UPDATE cache SET value=? WHERE key=?')
-  .bind(JSON.stringify({status, at}), alertId).run();
- return {status, alertId};
+  .bind(JSON.stringify({status, at, ...(messageId ? {messageId} : {}), ...(httpStatus ? {httpStatus} : {})}), alertId).run();
+ return {status, alertId, messageId, httpStatus};
 }
