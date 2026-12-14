@@ -2,6 +2,7 @@ import {env} from 'cloudflare:workers';
 import {VERSION, fingerprint} from './yelp-agent/agent.mjs';
 import {draftWithNotes} from '../chatbot/draft.mjs';
 import {ANSWER_MODEL, openaiComplete} from '../chatbot/openai.mjs';
+import {searchLuxWebsite} from '../chatbot/website-search.mjs';
 import {pricingNotes} from './pricing-notes';
 import pricing from './yelp-agent/pricing.json';
 import {OUTCOMES, createRestrictedTransport} from './agent-test/guard.mjs';
@@ -142,10 +143,11 @@ export async function agentPreview(req: Request, user: PreviewUser) {
   if (remaining <= 0) throw Error('Test model timed out');
   return openaiComplete({key: apiKey, model, messages, signal: AbortSignal.timeout(remaining)});
  };
- const draft = ({messages,quoteFirst,pendingQuoteCheck}: {messages: unknown; quoteFirst?: boolean; pendingQuoteCheck?: string}) => draftWithNotes({messages, notes: pricingNotes, complete, fingerprint: fingerprint(pricing), model, manualDraft: undefined, quoteFirst, pendingQuoteCheck});
+ const draft = ({messages,quoteFirst,pendingQuoteCheck,resolveWebsite}: {messages: unknown; quoteFirst?: boolean; pendingQuoteCheck?: string; resolveWebsite?: ReturnType<typeof import('./yelp-agent/website-reply.mjs').createWebsiteReply>}) => draftWithNotes({messages, notes: pricingNotes, complete, fingerprint: fingerprint(pricing), model, manualDraft: undefined, quoteFirst, pendingQuoteCheck, resolveWebsite});
+ const lookupWebsite = (question: string) => searchLuxWebsite({key: apiKey, question});
  let report;
  try {
-  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, pricing, deployment: settings.CF_VERSION_METADATA?.id || '', now: () => new Date().toISOString(), beforeCommit: async (request: {start?: string}) => {
+  report = await runTestTurn(state, {text, token: ghlToken, fetchImpl: fetch, complete, draft, lookupWebsite, pricing, deployment: settings.CF_VERSION_METADATA?.id || '', now: () => new Date().toISOString(), beforeCommit: async (request: {start?: string}) => {
    if (state!.mode !== 'real') return;
    const same = Object.values(state!.values || {}).some((value: {status?: string; start?: string; appointmentId?: string}) => value?.status === 'created' && value.start === request?.start && !!value.appointmentId);
    if (same) return;

@@ -44,3 +44,28 @@ test('the OpenAI adapter rejects json mode until the reply request contains the 
  await openaiComplete({key: 'test-key', messages: interpretRequest({messages: [{role: 'user', content: 'Vehicle wrapping'}], verified: {}, now: new Date('2026-12-07T16:37:00.000Z')}), transport: transportFor(interpret)});
  assert.equal(interpret.length, 1);
 });
+
+test('Lux website search uses a sanitized topic and accepts only observed official sources', async () => {
+ const {searchLuxWebsite} = await import('../chatbot/website-search.mjs');
+ const page = 'https://luxgaragedmv.com/window-tinting/';
+ const wrong = 'https://luxgaragedmv.com.example.com/window-tinting/';
+ const unrelated = 'https://luxgaragedmv.com/not-returned/';
+ const question = 'What warranty covers Lux tint? customer@example.com, (202) 555-0142, VIN 1HGCM82633A004352';
+ const result = await searchLuxWebsite({key: 'test-key', question, transport: async (url, options) => {
+  assert.equal(url, 'https://api.openai.com/v1/responses');
+  const body = JSON.parse(options.body);
+  assert.match(body.input, /warranty covers Lux tint/);
+  assert.doesNotMatch(body.input, /example\.com|555-0142|1HGCM82633A004352/);
+  assert.deepEqual(body.tools, [{type: 'web_search', filters: {allowed_domains: ['luxgaragedmv.com']}, search_context_size: 'low'}]);
+  assert.deepEqual(body.tool_choice, {type: 'web_search'});
+  return Response.json({status: 'completed', output: [
+   {type: 'web_search_call', status: 'completed', action: {sources: [{url: page}, {url: wrong}]}},
+   {type: 'message', content: [{type: 'output_text', text: JSON.stringify({evidence: [
+    {url: page, quote: 'This is the official passage.'},
+    {url: wrong, quote: 'This is an external source.'},
+    {url: unrelated, quote: 'This page did not appear in search results.'},
+   ]})}]},
+  ]});
+ }});
+ assert.deepEqual(result, [{url: page, quote: 'This is the official passage.'}]);
+});

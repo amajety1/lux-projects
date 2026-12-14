@@ -1,6 +1,7 @@
 import { attachCitations, pricingPrompt } from './context.mjs';
 import { asksToResendPhoto, yelpImageUrl } from '../lib/chat-messages.mjs';
 import { cleanStaffQuestion } from '../lib/staff-question.mjs';
+import { replyGuard } from '../lib/conversation-understanding.mjs';
 
 function parseJson(raw) {
  const text = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -53,7 +54,7 @@ function usableMessage(message) {
  return !!text || (Array.isArray(message.attachments) && message.attachments.length > 0);
 }
 
-export async function answerQuestion({ messages, notes, complete, manual = false, quoteFirst = false, pendingQuoteCheck = '' }) {
+export async function answerQuestion({ messages, notes, complete, manual = false, quoteFirst = false, pendingQuoteCheck = '', resolveWebsite = undefined }) {
  if (!Array.isArray(messages) || !messages.length) throw new Error('Send a customer message.');
  if (messages.some(message => !usableMessage(message))) throw new Error('Send a customer message.');
  const latest = messages.filter(customerTurn).at(-1);
@@ -66,8 +67,8 @@ export async function answerQuestion({ messages, notes, complete, manual = false
  let reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
  const customerLatest = messages.filter(message => message.role === 'user' && customerTurn(message)).at(-1);
  const customerText = customerLatest?.content || '';
- const tooEarly = latest.role === 'user' && asksToBook(reply) && (intakeForm(customerText) || (unresolvedChoice(reply) && !wantsVisit(customerText)));
- if (reply && tooEarly) {
+ const tooEarly = text => latest.role === 'user' && asksToBook(text) && (intakeForm(customerText) || (unresolvedChoice(text) && !wantsVisit(customerText)));
+ if (reply && tooEarly(reply)) {
   raw = await complete([...sent, { role: 'assistant', content: raw }, { role: 'user', content: 'Rewrite the reply. Keep the price. Remove every question about a date, time, drop-off, or coming in. If a service detail is still unknown, ask only about that, such as which windows or which film. Return the same JSON shape.' }]);
   parsed = parseJson(raw);
   reply = typeof parsed?.reply === 'string' ? parsed.reply.trim() : '';
@@ -81,6 +82,14 @@ export async function answerQuestion({ messages, notes, complete, manual = false
   if (asksToResendPhoto(reply)) reply = withoutPhotoResend(reply);
  }
  if (!reply) throw new Error('The model returned an empty reply.');
+ if (allowStaffQuestion && resolveWebsite) {
+  parsed = await resolveWebsite({
+   request: sent,
+   draft: {...parsed, reply},
+   validate: text => !tooEarly(text) && !replyGuard(text, {photoMissing: missingPhoto}),
+  });
+  reply = parsed.reply;
+ }
  const staffQuestion = allowStaffQuestion ? cleanStaffQuestion(parsed?.staffQuestion) : '';
  const nextActor = staffQuestion || parsed?.nextActor === 'lux' ? 'lux' : parsed?.nextActor === 'customer' ? 'customer' : '';
  return { reply, citations: attachCitations(parsed, notes), nextActor, staffQuestion };

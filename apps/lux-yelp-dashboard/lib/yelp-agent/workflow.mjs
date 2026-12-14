@@ -10,6 +10,7 @@ import {readAvailability} from '../availability.mjs';
 import {linkDecision} from '../contact-link.mjs';
 import {migrateVerified} from '../conversation-understanding.mjs';
 import {handleCustomerTurn} from './customer-turn.mjs';
+import {createWebsiteReply} from './website-reply.mjs';
 import {attachmentsOf, customerPhotoMessage} from '../chat-messages.mjs';
 import {createActivity, recordGhlCall} from '../agent-activity.mjs';
 import {cleanStaffQuestion} from '../staff-question.mjs';
@@ -33,7 +34,7 @@ function rememberedMessage(event, at){
 function modelView(messages){
  return (messages||[]).map(message=>({role:message.role, content:message.content||'', ...(message.attachments?.length?{attachments:message.attachments}:{}), ...(message.photoMissing?{photoMissing:true}:{})}));
 }
-export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms)),onActivity,onStaffCheck,callSource,activityScope,activityDeployment,holdBooking=false,beforeCommit,afterCommit}={}){
+export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete,draft=draftReply,mode='test',now=()=>new Date().toISOString(),pause=ms=>new Promise(r=>setTimeout(r,ms)),onActivity,onStaffCheck,lookupWebsite,callSource,activityScope,activityDeployment,holdBooking=false,beforeCommit,afterCommit}={}){
  const source=fingerprint(pricing);
  let activity=null;
  const api=(path,method,body)=>recordGhlCall(rawApi,activity,path,method,body,callSource);
@@ -285,7 +286,8 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
     activity.early('prepare',s.stopped?'The conversation is stopped. No appointment request was attempted.':'The bot is paused. No appointment request was attempted.');
     await save(c,s);j.phase='suppressed';await store.set(key,j);await snapshot(j,s,s.stopped?'Opted out':'Bot paused');await store.release(lock,key);return response(j);
    }
-   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,messages:modelView(s.messages),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),activity,resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:request=>loadBookingSchedule(api,{...(request||{}),now:new Date(now())}),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:async request=>{if(beforeCommit)await beforeCommit(request);const result=await commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id,holdUntilApproved:holdBooking===true},now:new Date(now())});return afterCommit?afterCommit(result,api):result;}});
+   const resolveWebsite=createWebsiteReply({lookupWebsite,complete,activity,pendingQuoteCheck:s.verified.pendingQuoteCheck});
+   const turn=await handleCustomerTurn({complete,draft,pricing,reviewComplete,resolveWebsite,messages:modelView(s.messages),verified:s.verified,now:new Date(now()),eventFacts,wantsPrice:asksPrice(e.text||''),activity,resolveContact:async request=>{const linked=await linkConversationContact(e.leadId,request);c=linked.contact;j.contactId=c.id;return linked;},loadSchedule:request=>loadBookingSchedule(api,{...(request||{}),now:new Date(now())}),loadAvailability:request=>readAvailability({api,query:request.query,now:request.now,saved:request.saved,savedService:request.savedService}),commit:async request=>{if(beforeCommit)await beforeCommit(request);const result=await commitBooking({api,store,request:{...request,leadId:e.leadId,contactId:c.id,holdUntilApproved:holdBooking===true},now:new Date(now())});return afterCommit?afterCommit(result,api):result;}});
    c=turn.contact||c;j.availabilityOnly=!!turn.availabilityOnly;if(!c&&!j.availabilityOnly)throw Error('Lead contact not found yet');j.contactId=c?.id||'';s.verified=turn.verified||s.verified;
    s.contact={phoneDeclined:!!s.verified.phoneRefused,emailDeclined:!!s.verified.emailRefused,askedPhone:!!(s.verified.phone||s.verified.phoneRefused),askedEmail:!!(s.verified.email||s.verified.emailRefused)};
    s.scheduling={service:s.verified.service||'',preference:s.verified.preference||null,offers:s.verified.offers||[],specialConfirmed:!!s.verified.specialConfirmed};
@@ -295,7 +297,7 @@ export function createWorkflow({api:rawApi,store,pricing,complete,reviewComplete
    s.pending={eventId:e.eventId,startedAt:now(),phase:'drafting',agentJob:key};
    await save(c,s,{contact:!j.availabilityOnly});await store.set(key,j);await snapshot(j,s,'Preparing reply');
    const pendingQuoteCheck=turn.quoteFirst?s.verified.pendingQuoteCheck:'';
-   const result=turn.useDraft?await draft({messages:modelView(s.messages),pricing,complete,reviewComplete,quoteFirst:turn.quoteFirst,pendingQuoteCheck}):turn.result;j.result=result;
+   const result=turn.useDraft?await draft({messages:modelView(s.messages),pricing,complete,reviewComplete,quoteFirst:turn.quoteFirst,pendingQuoteCheck,resolveWebsite}):turn.result;j.result=result;
    const candidate=result.candidate,approved=result.status==='awaiting_human_review'&&result.attempts.at(-1)?.review?.pass===true;
    if(approved&&candidate.action==='stop'){
     s.stopped=true;await api(`/contacts/${c.id}/tags`,'POST',{tags:['lux-yelp-stop']});j.phase='stopped';

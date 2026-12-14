@@ -1,25 +1,14 @@
 import {BUSINESS, DUMMY, hash} from './yelp-reply-policy.mjs';
 import {formatPhone} from './customer-contact.mjs';
 import {LOCATION} from './yelp-agent/ghl-client.mjs';
-
-function staffQuestion(text) {
- return text
-  .replace(/<[^>]*>/g, ' ')
-  .replace(/\b(?:https?:\/\/|www\.|tel:|mailto:)\S+/gi, ' ')
-  .replace(/\b[\w.%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/gi, ' ')
-  .replace(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#]\S*)?/gi, ' ')
-  .replace(/\+?\d(?:[ .()\t-]*\d){9,14}\b/g, ' ')
-  .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-  .replace(/\s+/g, ' ')
-  .trim().slice(0, 210).trim();
-}
+import {cleanStaffQuestion} from './staff-question.mjs';
 
 export async function sendStaffSms({db, api, job, phone, contactId, fromPhone = ''}) {
  if (job?.phase !== 'sent' || job.leadId === DUMMY ||
      typeof job.leadId !== 'string' || !/^[-_A-Za-z0-9]{1,100}$/.test(job.leadId) ||
      typeof job.eventId !== 'string' || !job.eventId.trim() || job.eventId.length > 200 ||
      typeof job.staffQuestion !== 'string') return {status: 'ignored'};
- const question = staffQuestion(job.staffQuestion);
+ const question = cleanStaffQuestion(job.staffQuestion);
  if (!question) return {status: 'ignored'};
  const to = typeof phone === 'string' ? phone.trim() : '';
  const recipient = typeof contactId === 'string' ? contactId.trim() : '';

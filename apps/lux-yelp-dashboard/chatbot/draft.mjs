@@ -12,8 +12,8 @@ export function messagesForDraft(messages, manualDraft) {
  return [...messages, { role: 'user', content: guidance }];
 }
 
-export async function draftWithNotes({ messages, notes, complete, fingerprint, model, manualDraft, quoteFirst = false, pendingQuoteCheck = '', version = 'notes-answer-v1' }) {
- const result = await answerQuestion({ messages: messagesForDraft(messages, manualDraft), notes, complete, manual: !!manualDraft, quoteFirst, pendingQuoteCheck });
+export async function draftWithNotes({ messages, notes, complete, fingerprint, model, manualDraft, quoteFirst = false, pendingQuoteCheck = '', resolveWebsite = /** @type {ReturnType<typeof import('../lib/yelp-agent/website-reply.mjs').createWebsiteReply>} */ (undefined), version = 'notes-answer-v1' }) {
+ const result = await answerQuestion({ messages: messagesForDraft(messages, manualDraft), notes, complete, manual: !!manualDraft, quoteFirst, pendingQuoteCheck, resolveWebsite });
  const candidate = {
   action: 'reply',
   reply: result.reply,

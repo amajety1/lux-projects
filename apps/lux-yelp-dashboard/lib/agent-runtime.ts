@@ -5,6 +5,7 @@ import {createWorkflow,BUSINESS} from './yelp-agent/workflow.mjs';
 import {fingerprint} from './yelp-agent/agent.mjs';
 import {draftWithNotes} from '../chatbot/draft.mjs';
 import {ANSWER_MODEL,openaiComplete} from '../chatbot/openai.mjs';
+import {searchLuxWebsite} from '../chatbot/website-search.mjs';
 import {pricingNotes} from './pricing-notes';
 import {ghlClient} from './yelp-agent/ghl-client.mjs';
 import pricing from './yelp-agent/pricing.json';
@@ -76,7 +77,9 @@ export async function agentRuntime(req:Request){
    if(!['accepted','duplicate','ignored'].includes(result.status))console.warn('Staff SMS alert status',result.status,result.alertId||'',result.httpStatus||'');
   }).catch(()=>console.error('Could not record the staff SMS alert.')));
  };
- const workflow=createWorkflow({api,store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,draft:({messages,quoteFirst,pendingQuoteCheck})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel,quoteFirst,pendingQuoteCheck}),activityDeployment:deployment,onStaffCheck,onActivity:async record=>{try{await saveActivity(db, record);}catch(error){console.error('activity', error instanceof Error?error.message:'failed');}}});
+ const lookupWebsite=(question:string)=>searchLuxWebsite({key:settings.OPENAI_API_KEY?.trim(),question,transport});
+ const draft=({messages,quoteFirst,pendingQuoteCheck,resolveWebsite}: {messages: unknown; quoteFirst?: boolean; pendingQuoteCheck?: string; resolveWebsite?: ReturnType<typeof import('./yelp-agent/website-reply.mjs').createWebsiteReply>})=>draftWithNotes({messages,notes:pricingNotes,complete,fingerprint:fingerprint(pricing),model:answerModel,manualDraft:undefined,quoteFirst,pendingQuoteCheck,resolveWebsite});
+ const workflow=createWorkflow({api,store,pricing,mode:settings.YELP_AGENT_MODE||'test',complete,lookupWebsite,draft,activityDeployment:deployment,onStaffCheck,onActivity:async record=>{try{await saveActivity(db, record);}catch(error){console.error('activity', error instanceof Error?error.message:'failed');}}});
  try{
   if(input.op==='prepare'&&!settings.OPENAI_API_KEY?.trim())return json({error:'Answer model is not connected'},503);
   if(input.op==='reset-owned-test')return json(await resetOwnedTest({mode:settings.YELP_AGENT_MODE,leadId:input.leadId,api:ghlClient(settings.GHL_TOKEN),db,store}));

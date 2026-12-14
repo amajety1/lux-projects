@@ -187,9 +187,6 @@ function pendingReport(saved) {
   timezone: preview.timezone || 'America/New_York',
  };
 }
-/**
- * @param {{text?: string, token?: string, fetchImpl?: typeof fetch, complete?: (messages: unknown) => Promise<string>, draft?: (input: {messages: unknown}) => Promise<unknown>, pricing?: object, now?: () => string, pause?: () => Promise<void>, deployment?: string, beforeCommit?: (request: {start?: string}) => Promise<void>}} [options]
- */
 async function confirmCreated(state, result, api) {
  if (state.mode !== 'real' || result?.status !== 'created' || !result.appointmentId) return result;
  const check = await verifyCreatedAppointment(api, result);
@@ -219,7 +216,11 @@ async function confirmCreated(state, result, api) {
 function loadPricing() {
  return JSON.parse(readFileSync(new URL('../yelp-agent/pricing.json', import.meta.url), 'utf8'));
 }
-export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, pricing, now = () => new Date().toISOString(), pause = async () => {}, deployment = '', beforeCommit} = {}) {
+/**
+ * @param {object} state
+ * @param {{text?: string, token?: string, fetchImpl?: typeof fetch, complete?: (messages: unknown) => Promise<string>, draft?: (input: {messages: unknown}) => Promise<unknown>, lookupWebsite?: (question: string) => Promise<Array<{url: string, quote: string}>>, pricing?: string, now?: () => string, pause?: () => Promise<void>, deployment?: string, beforeCommit?: (request: {start?: string}) => Promise<void>}} [options]
+ */
+export async function runTestTurn(state, {text, token, fetchImpl, complete, draft, lookupWebsite, pricing, now = () => new Date().toISOString(), pause = async () => {}, deployment = '', beforeCommit} = {}) {
  if (!state?.leadId?.startsWith('simlead')) throw Error('The test session is missing its synthetic lead.');
  if (!token) throw Error('GoHighLevel is not connected.');
  const trace = {reads: [], writes: []};
@@ -229,7 +230,7 @@ export async function runTestTurn(state, {text, token, fetchImpl, complete, draf
  const api = ghlClient(token, transport);
  const store = bindSessionStore(state);
  let activityRecord = null;
- const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, now, pause, activityScope: 'test:' + state.id, activityDeployment: deployment, holdBooking: false, beforeCommit, afterCommit: (result, recorded) => confirmCreated(state, result, recorded), callSource: () => transportMode(trace, cursor), onActivity: record => { activityRecord = record; }});
+ const workflow = createWorkflow({api, store, pricing: pricing || loadPricing(), mode: 'production', complete, draft, lookupWebsite, now, pause, activityScope: 'test:' + state.id, activityDeployment: deployment, holdBooking: false, beforeCommit, afterCommit: (result, recorded) => confirmCreated(state, result, recorded), callSource: () => transportMode(trace, cursor), onActivity: record => { activityRecord = record; }});
  const eventId = 'simevent' + String(++state.eventCount) + randomBytes(4).toString('hex');
  const event = {businessId: BUSINESS, leadId: state.leadId, eventId, userType: 'CONSUMER', text: String(text || ''), at: now()};
  let prepared = null;

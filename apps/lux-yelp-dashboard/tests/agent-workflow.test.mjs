@@ -65,7 +65,7 @@ function mockScheduleReply(messages){
 const pricing='Approved retail source. '.repeat(8)+'Roof panel wrap is $400.';
 const candidate={action:'reply',reply:'A gloss-black roof wrap is typically about $400.',handoff:false,handoffReason:'',understood:{vehicle:'Civic',request:'roof wrap',scope:'roof',missing:[]},evidence:[{quote:'Roof panel wrap is $400.',application:'roof wrap'}]};
 const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUMER',text:'Gloss black roof wrap for a Civic?'};
- function setup({draft=candidate,audit=true,mode='test',complete,produce,now,onActivity,onStaffCheck}={}){
+ function setup({draft=candidate,audit=true,mode='test',complete,produce,now,onActivity,onStaffCheck,lookupWebsite}={}){
  const values=new Map(),queue=new Map(),notes=[],contacts=[],snapshots=[],apiLog=[],prompts=[];let calls=0;
  const control={misses:0,replace:null};
  const api=async(path,method='GET',body)=>{
@@ -98,7 +98,7 @@ const event={businessId:BUSINESS,leadId:DUMMY,eventId:'event1',userType:'CONSUME
  };
  const store={async acceptIncoming(e){values.set('incoming:'+e.eventId,structuredClone(e));},async listIncoming(lead){return [...values.entries()].filter(([k,v])=>String(k).startsWith('incoming:')&&v?.leadId===lead).map(([,v])=>structuredClone(v));},async get(k){return values.get(k)&&structuredClone(values.get(k));},async set(k,v){values.set(k,structuredClone(v));},async acquire(k,owner){if(values.has(k))return false;values.set(k,{owner});return true;},async release(k,owner){if(values.get(k)?.owner===owner)values.delete(k);},async transition(k,from,to){if(values.get(k)?.phase!==from)return false;values.get(k).phase=to;return true;},async completeDraft(k,v){const current=values.get(k);if(!current||current.phase!=='preparing')return false;values.set(k,structuredClone(v));return true;},async attention(lead){return queue.get(lead);},async saveAttention(lead,item){queue.set(lead,structuredClone(item));},async insertAttention(lead,item){if(!queue.has(lead))queue.set(lead,structuredClone(item));},async snapshot(v){snapshots.push(structuredClone(v));},async alert(v){queue.set(v.leadId,{...v,status:'open',automationEventId:v.eventId,owner:'',history:[{action:'flagged',account:'automation'}]});return {acknowledged:true,conversationId:'yelp:'+v.leadId,customerMessagesSent:0};}};
  store.unhandledIncoming=async(lead,id,processed)=>[...values.entries()].filter(([key,e])=>key.startsWith('incoming:')&&e.leadId===lead&&e.eventId!==id&&!processed.includes(e.eventId)).map(([,e])=>e);
- const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async messages=>{calls++;const system=String(messages?.[0]?.content||'');prompts.push(system+'\n'+(messages.at(-1)?.content||''));if(system.includes('LUX_INTERPRET_V1')){if(control.interpret)return await control.interpret(messages);return JSON.stringify(mockInterpret(messages));}if(system.includes('LUX_SCHEDULE_REPLY_V1')){if(control.replyModel)return await control.replyModel(messages);return JSON.stringify(mockScheduleReply(messages));}return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{}),...(onActivity?{onActivity}:{}),onStaffCheck});
+ const w=createWorkflow({api,store,pricing,mode,pause:async()=>{},complete:complete||(async messages=>{calls++;const system=String(messages?.[0]?.content||'');prompts.push(system+'\n'+(messages.at(-1)?.content||''));if(system.includes('LUX_INTERPRET_V1')){if(control.interpret)return await control.interpret(messages);return JSON.stringify(mockInterpret(messages));}if(system.includes('LUX_SCHEDULE_REPLY_V1')){if(control.replyModel)return await control.replyModel(messages);return JSON.stringify(mockScheduleReply(messages));}return JSON.stringify(draft);}),reviewComplete:async()=>JSON.stringify({pass:audit,failures:audit?[]:['Incorrect scope'],evidence:'test'}),...(produce?{draft:produce}:{}),...(now?{now}:{}),...(onActivity?{onActivity}:{}),onStaffCheck,lookupWebsite});
  return {w,store,values,queue,notes,contacts,snapshots,calls:()=>calls,apiLog,control,prompts};
 }
 test('exact candidate -> single authorization -> confirmed receipt; retries never send twice',async()=>{
@@ -148,6 +148,58 @@ test('a warranty check alerts staff after Yelp delivery while a thank-you keeps 
  await x.w.finish({...receipt,eventId:'thanks',reply:thanksPlan.reply,yelpSuccess:true});
  assert.equal(alerts.length,1);
 });
+test('the website answers a warranty question or leaves only the unanswered detail for staff',async(t)=>{
+ const customerQuestion='Does tint have a warranty, and what is the light transmission of your clearest windshield film?';
+ const initial={reply:"We’ll check the warranty and how clear the lightest film is.",staffQuestion:'What is the tint warranty and the lightest windshield film’s VLT?',nextActor:'lux'};
+ const covered={reply:'The film is covered for bubbling and peeling. The lightest shade is 80% VLT.',staffQuestion:'',nextActor:'customer',websiteUsed:true};
+ const partial={reply:'The film is covered for bubbling and peeling. We’ll check the lightest shade’s VLT.',staffQuestion:'What is the lightest windshield film’s VLT?',nextActor:'lux',websiteUsed:true};
+ const url='https://luxgaragedmv.com/window-tinting/';
+ const evidence=[{url,quote:'Our windshield tint warranty covers bubbling and peeling.'}];
+ for(const {name,lookup,revision,expected,reason} of [
+  {name:'found',lookup:async()=>[...evidence,{url,quote:'Our lightest windshield film is 80% VLT.'}],revision:covered,expected:covered,reason:/answered from/i},
+  {name:'partial',lookup:async()=>evidence,revision:partial,expected:partial,reason:/partial answer/i},
+  {name:'missing',lookup:async()=>[],expected:initial,reason:/no applicable answer/i},
+  {name:'timed out',lookup:async()=>{throw new DOMException('deadline reached','TimeoutError');},expected:initial,reason:/timed out/i},
+  {name:'unsafe reply',lookup:async()=>evidence,revision:{...covered,reply:"You're booked for Saturday."},expected:initial,reason:/did not support/i},
+ ]){
+  await t.test(name,async()=>{
+   const alerts=[],activities=[],questions=[];
+   const x=setup({mode:'production',onActivity:record=>activities.push(record),onStaffCheck:job=>alerts.push(job.staffQuestion),
+    lookupWebsite:async question=>{questions.push(question);return lookup();},
+    complete:async messages=>JSON.stringify(messages[0].content.includes('LUX_INTERPRET_V1')?{scheduling:false}:revision),
+    produce:({messages,resolveWebsite,quoteFirst,pendingQuoteCheck})=>draftWithNotes({
+     messages,notes:[],fingerprint:'test',model:'test',complete:async()=>JSON.stringify(initial),resolveWebsite,quoteFirst,pendingQuoteCheck,
+    })
+   });
+   const leadId='website-test-lead';
+   const eventId='new-warranty-question';
+   const p=await x.w.prepare({...event,leadId,eventId,text:customerQuestion});
+   const plan=JSON.parse(p.plan_json);
+   assert.equal(plan.reply,expected.reply);
+   assert.deepEqual(questions,[initial.staffQuestion]);
+   assert.match(activities.at(-1).steps.find(step=>step.kind==='website').result,reason);
+   if(revision)assert.match(activities.at(-1).steps.find(step=>step.kind==='website').reason,/luxgaragedmv.com/);
+   assert.deepEqual(alerts,[]);
+   await x.w.authorize(plan.job_key);
+   await x.w.finish({leadId,eventId,contactId:p.contact_id,reply:plan.reply,yelpSuccess:true});
+   assert.deepEqual(alerts,expected.staffQuestion?[expected.staffQuestion]:[]);
+  });
+ }
+});
+
+test('replies grounded in Lux notes do not look up the website',async()=>{
+ let searches=0;
+ const x=setup({mode:'production',
+  produce:({messages,resolveWebsite})=>draftWithNotes({messages,notes:[],resolveWebsite,fingerprint:'test',model:'test',
+   complete:async()=>JSON.stringify({reply:'MEGAMAX on the front windshield is $249.',staffQuestion:''})}),
+  lookupWebsite:async()=>{searches++;return [];},
+ });
+ x.control.interpret=async()=>JSON.stringify({scheduling:false});
+ const p=await x.w.prepare({...event,leadId:'website-context-test',text:'How much for MEGAMAX on the front windshield?'});
+ assert.match(JSON.parse(p.plan_json).reply,/249/);
+ assert.equal(searches,0);
+});
+
 test('a useful price plus handoff can send once, and the next customer message is automatic',async()=>{
  const x=setup({draft:{...candidate,handoff:true,handoffReason:'Customer requests same-day availability'}}),p=await x.w.prepare(event);assert.equal(p.action,'reply');const key=JSON.parse(p.plan_json).job_key;
  assert.equal((await x.w.authorize(key)).action,'reply');
