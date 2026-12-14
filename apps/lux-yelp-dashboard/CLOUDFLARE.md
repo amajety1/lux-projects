@@ -34,7 +34,9 @@ Deployments preserve existing runtime secrets.
 
 Store the intended staff recipient's phone in international format as
 `YELP_STAFF_SMS_TO`, and the matching HighLevel contact ID as
-`YELP_STAFF_SMS_CONTACT_ID`. The Lux location needs an SMS sender. Its private
+`YELP_STAFF_SMS_CONTACT_ID`. Set `YELP_STAFF_SMS_FROM` to a distinct, active
+SMS sender in the Lux location when alerts go to the shop's default number.
+This sender applies only to staff alerts. The private
 integration must have `contacts.readonly` and `conversations/message.write`.
 The Worker checks the contact's location, phone, and Do Not Disturb settings
 before sending.

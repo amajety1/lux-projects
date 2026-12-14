@@ -14,6 +14,7 @@ const job = {
  contactId: 'customer-contact',
 };
 const phone = '+12025550123';
+const fromPhone = '+12025550124';
 const contactId = 'configured-staff-contact';
 const contact = {id: contactId, locationId: LOCATION, phone, dnd: false};
 
@@ -40,7 +41,7 @@ function cache(t) {
 test('a confirmed reply calls HighLevel once and uses only the configured staff recipient', async t => {
  const db = cache(t);
  const posts = [];
- const options = {db, job, phone, contactId, api: async (path, method, body) => {
+ const options = {db, job, phone, contactId, fromPhone, api: async (path, method, body) => {
   if (!method) {
    assert.equal(path, '/contacts/' + contactId);
    return {contact};
@@ -52,7 +53,7 @@ test('a confirmed reply calls HighLevel once and uses only the configured staff 
  const conversationUrl = `https://biz.yelp.com/leads_center/${BUSINESS}/leads/${job.leadId}`;
  assert.deepEqual(results.map(item => item.status).sort(), ['accepted', 'duplicate']);
  assert.deepEqual(posts, [{path: '/conversations/messages', method: 'POST', body: {
-  type: 'SMS', contactId, toNumber: phone, status: 'pending',
+  type: 'SMS', contactId, toNumber: phone, fromNumber: fromPhone, status: 'pending',
   message: `Lux Yelp: Please check and reply. ${job.staffQuestion}\n${conversationUrl}`,
  }}]);
  assert.deepEqual(db.records(), [{status: 'accepted', at: job.sentAt, messageId: 'sms-1'}]);
@@ -81,7 +82,7 @@ test('unfinished and owned-test replies and missing configuration never call Hig
  for (const override of [{phase: 'ready'}, {leadId: DUMMY}, {leadId: '../lead'}, {staffQuestion: ' '}, {eventId: ''}]) {
   assert.equal((await sendStaffSms({...base, job: {...job, ...override}})).status, 'ignored');
  }
- for (const override of [{contactId: undefined}, {contactId: '../contact'}, {phone: '2025550123'}]) {
+ for (const override of [{contactId: undefined}, {contactId: '../contact'}, {phone: '2025550123'}, {fromPhone: phone}, {fromPhone: '2025550124'}]) {
   assert.equal((await sendStaffSms({...base, ...override})).status, 'not-configured');
  }
  assert.deepEqual(db.records(), []);

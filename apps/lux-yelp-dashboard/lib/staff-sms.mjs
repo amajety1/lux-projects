@@ -14,7 +14,7 @@ function staffQuestion(text) {
   .trim().slice(0, 210).trim();
 }
 
-export async function sendStaffSms({db, api, job, phone, contactId}) {
+export async function sendStaffSms({db, api, job, phone, contactId, fromPhone = ''}) {
  if (job?.phase !== 'sent' || job.leadId === DUMMY ||
      typeof job.leadId !== 'string' || !/^[-_A-Za-z0-9]{1,100}$/.test(job.leadId) ||
      typeof job.eventId !== 'string' || !job.eventId.trim() || job.eventId.length > 200 ||
@@ -23,7 +23,10 @@ export async function sendStaffSms({db, api, job, phone, contactId}) {
  if (!question) return {status: 'ignored'};
  const to = typeof phone === 'string' ? phone.trim() : '';
  const recipient = typeof contactId === 'string' ? contactId.trim() : '';
- if (!/^[-_A-Za-z0-9]{1,100}$/.test(recipient) || !/^\+[1-9]\d{7,14}$/.test(to)) return {status: 'not-configured'};
+ const from = fromPhone.trim();
+ const e164 = /^\+[1-9]\d{7,14}$/;
+ if (!/^[-_A-Za-z0-9]{1,100}$/.test(recipient) || !e164.test(to) ||
+     (from && (!e164.test(from) || from === to))) return {status: 'not-configured'};
 
  const alertId = 'staff-sms:' + hash(JSON.stringify([job.leadId, job.eventId]));
  const prior = await db.prepare('SELECT key FROM cache WHERE key=?').bind(alertId).first();
@@ -50,7 +53,7 @@ export async function sendStaffSms({db, api, job, phone, contactId}) {
  let messageId = '';
  let httpStatus = 0;
  try {
-  const result = await api('/conversations/messages', 'POST', {type: 'SMS', contactId: recipient, toNumber: to, message, status: 'pending'});
+  const result = await api('/conversations/messages', 'POST', {type: 'SMS', contactId: recipient, toNumber: to, ...(from ? {fromNumber: from} : {}), message, status: 'pending'});
   if (typeof result?.messageId === 'string' && result.messageId) {
    status = 'accepted';
    messageId = result.messageId;
