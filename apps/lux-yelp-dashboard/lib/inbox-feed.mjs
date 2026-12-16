@@ -6,7 +6,8 @@ import {conversationStatus} from './conversation-status.mjs';
 import {isExplicitPause, releaseAccidentalHold} from './yelp-agent/attention-gate.mjs';
 import {publicFollowUp} from './yelp-follow-up.mjs';
 import {withCustomerIdentity} from './customer-identity.mjs';
-import {DUMMY} from './yelp-reply-policy.mjs';
+import {BUSINESS, DUMMY, hash} from './yelp-reply-policy.mjs';
+import {staffSmsBody, staffSmsKey} from './staff-sms.mjs';
 
 const ready = new WeakSet();
 const CLOSED = /^Automatic message:\s*[\s\S]*is no longer pursuing this job\.?\s*$/;
@@ -148,6 +149,8 @@ async function projectOnce(db, leadId, kind) {
  const previous = await one(db, 'SELECT revision, activity_at, message_hash, summary_json FROM inbox_summary WHERE lead_id=?', leadId);
  const keptActivity = activity || previous?.activity_at || '';
  const summary = summaryOf(conversation, keptActivity);
+ const staffSmsCount = records.filter(r => r.key.startsWith('staff-sms:')).length;
+ if (staffSmsCount) summary.staffSmsCount = staffSmsCount;
  const summaryJson = JSON.stringify(summary);
  const messageJson = JSON.stringify(conversation.messages || []);
  const messageHash = await digest(messageJson);
@@ -284,6 +287,45 @@ export async function listInbox(db, {limit = 40, cursor = '', scope = '', q = ''
  return {conversations: page.map(parsedSummary), feedback, next: found.length > size && last ? last.activity_at + '\n' + last.lead_id : '', changeCursor: Number(cursorRow?.seq || 0), updated: await meta(db, 'ghl-import')};
 }
 
+async function cachedByKey(db, keys) {
+ const result = new Map();
+ const unique = [...new Set(keys)];
+ for (let i = 0; i < unique.length; i += 90) {
+  const batch = unique.slice(i, i + 90);
+  const found = await rows(db, `SELECT key, value FROM cache WHERE key IN (${batch.map(() => '?').join(',')})`, ...batch);
+  for (const row of found) {
+   try {result.set(row.key, JSON.parse(row.value));} catch { /* skip damaged rows */ }
+  }
+ }
+ return result;
+}
+
+async function withStaffSms(db, leadId, messages) {
+ const replies = messages.map(message => message.role === 'assistant'
+  ? [...new Set([message.eventId, ...(message.eventIds || [])])].filter(id => id?.startsWith('reply:')).map(id => id.slice(6))
+  : []);
+ const events = [...new Set(replies.flat())];
+ const receiptKeys = new Map(events.map(id => [id, staffSmsKey(leadId, id)]));
+ const receipts = await cachedByKey(db, [...receiptKeys.values()]);
+ const notes = new Map();
+ const olderJobs = new Map();
+ for (const [id, key] of receiptKeys) {
+  const receipt = receipts.get(key);
+  if (!receipt || !['accepted', 'failed', 'uncertain'].includes(receipt.status)) continue;
+  notes.set(id, {status: receipt.status, message: receipt.message || '', ...(receipt.message ? {at: receipt.at} : {})});
+  if (!receipt.message) olderJobs.set(id, 'agent-job:' + hash(JSON.stringify([BUSINESS, leadId, id])));
+ }
+ const jobs = await cachedByKey(db, [...olderJobs.values()]);
+ for (const [id, key] of olderJobs) {
+  const job = jobs.get(key);
+  if (job?.leadId === leadId && job.eventId === id) notes.get(id).message = staffSmsBody(leadId, job.staffQuestion);
+ }
+ return messages.map((message, index) => {
+  const staffSms = replies[index].map(id => notes.get(id)).filter(Boolean);
+  return staffSms.length ? {...message, staffSms} : message;
+ });
+}
+
 export async function readThread(db, conversationId, before = 0) {
  await ensureInboxSchema(db);
  const leadId = String(conversationId || '').startsWith('yelp:') ? conversationId.slice(5) : conversationId;
@@ -299,7 +341,7 @@ export async function readThread(db, conversationId, before = 0) {
  const older = oldest ? await one(db, 'SELECT 1 AS ok FROM inbox_message WHERE lead_id=? AND ord<? LIMIT 1', leadId, oldest) : null;
  const jobs = await rows(db, `SELECT c.value AS value FROM manual_reply_open m JOIN cache c ON c.key=m.cache_key WHERE m.lead_id=? ORDER BY m.updated DESC LIMIT 20`, leadId);
  const notes = await rows(db, 'SELECT id,text,rating,created,reviewer FROM feedback WHERE conversation_id=? ORDER BY created ASC', 'yelp:' + leadId);
- return {conversation: parsedSummary(summary), messages: ordered, hasOlder: !!older, oldestOrd: oldest, jobs: jobs.map(row => JSON.parse(row.value)), feedback: notes};
+ return {conversation: parsedSummary(summary), messages: await withStaffSms(db, leadId, ordered), hasOlder: !!older, oldestOrd: oldest, jobs: jobs.map(row => JSON.parse(row.value)), feedback: notes};
 }
 
 export async function readChanges(db, after, limit = CHANGE_PAGE) {

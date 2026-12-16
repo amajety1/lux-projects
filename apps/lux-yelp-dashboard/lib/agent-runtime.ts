@@ -20,6 +20,7 @@ import {formatEmail, formatPhone, relayEmail} from './customer-contact.mjs';
 import {scheduleAgentDelivery} from './follow-up-runtime';
 import {saveActivity} from './agent-activity.mjs';
 import {sendStaffSms} from './staff-sms.mjs';
+import {notifyInbox,projectLead} from './inbox-feed.mjs';
 const json=(value:unknown,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
 async function digest(s:string){return new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));}
 export async function agentRuntime(req:Request){
@@ -73,8 +74,9 @@ export async function agentRuntime(req:Request){
  const deployment=typeof (env as unknown as {CF_VERSION_METADATA?:{id?:string}}).CF_VERSION_METADATA?.id==='string'?(env as unknown as {CF_VERSION_METADATA?:{id?:string}}).CF_VERSION_METADATA?.id||'':'';
  const api=ghlClient(settings.GHL_TOKEN,apiTransport);
  const onStaffCheck=(job: {phase: string; leadId: string; eventId: string; sentAt?: string; staffQuestion: string})=>{
-  waitUntil(sendStaffSms({db,api,job,phone:settings.YELP_STAFF_SMS_TO,contactId:settings.YELP_STAFF_SMS_CONTACT_ID,fromPhone:settings.YELP_STAFF_SMS_FROM}).then(result=>{
+  waitUntil(sendStaffSms({db,api,job,phone:settings.YELP_STAFF_SMS_TO,contactId:settings.YELP_STAFF_SMS_CONTACT_ID,fromPhone:settings.YELP_STAFF_SMS_FROM}).then(async result=>{
    if(!['accepted','duplicate','ignored'].includes(result.status))console.warn('Staff SMS alert status',result.status,result.alertId||'',result.httpStatus||'');
+   if(['accepted','failed','uncertain'].includes(result.status))await notifyInbox(env,[await projectLead(db,job.leadId,'staff-sms')]);
   }).catch(()=>console.error('Could not record the staff SMS alert.')));
  };
  const lookupWebsite=(question:string)=>searchLuxWebsite({key:settings.OPENAI_API_KEY?.trim(),question,transport});

@@ -5,6 +5,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {SCHEMA} from '../lib/inbox-schema.mjs';
 import {FOLLOW_UP_SQL, advanceInboxBackfill, actionableFollowUps, drainDirty, ensureInboxSchema, listInbox, loadLeadConversation, notificationChanges, projectLead, readChanges, readThread} from '../lib/inbox-feed.mjs';
 import {InboxEvents, socketAllowed} from '../lib/inbox-events.mjs';
+import {BUSINESS, hash} from '../lib/yelp-reply-policy.mjs';
+import {staffSmsBody, staffSmsKey} from '../lib/staff-sms.mjs';
 
 function database() {
  const raw = new DatabaseSync(':memory:');
@@ -138,6 +140,42 @@ test('a committed write survives a missed notification and does not resend', asy
  const again = await projectLead(store, 'lead-a');
  assert.equal(again, null);
  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM cache WHERE key LIKE 'yelp-message:%'").get().n, 0);
+});
+
+test('staff SMS receipts appear beside their Yelp reply without changing the transcript', async () => {
+ const {db, raw} = database();
+ const leadId = 'lead-a';
+ const eventId = 'message-a';
+ const at = '2026-12-16T12:34:33.425Z';
+ const reply = 'We’ll check the cleanup price.';
+ const question = 'Does cleaning leftover tint adhesive cost extra?';
+ const job = 'agent-job:' + hash(JSON.stringify([BUSINESS, leadId, eventId]));
+ const receipt = staffSmsKey(leadId, eventId);
+ const message = staffSmsBody(leadId, question);
+ put(raw, 'yelp-thread:' + leadId, {leadId, source: 'live', messages: [
+  {role: 'user', eventId, at: '2026-12-16T12:34:00Z', content: 'There’s a little residue.'},
+  {role: 'assistant', eventId: 'imported-reply', at, content: reply},
+ ]});
+ put(raw, job, {leadId, eventId, phase: 'sent', reply, sentAt: at, staffQuestion: question});
+ const initial = await projectLead(db, leadId);
+ assert.equal((await readThread(db, leadId)).messages[1].staffSms, undefined);
+
+ // Legacy receipts saved the status and ID without the text or indexed lead id.
+ put(raw, receipt, {status: 'accepted', at, messageId: 'sms-1'});
+ let thread = await readThread(db, leadId);
+ assert.equal(thread.conversation.revision, initial.revision);
+ assert.deepEqual(thread.messages[1].staffSms, [{status: 'accepted', message}]);
+ assert.equal(thread.messages[0].staffSms, undefined);
+
+ const sentAt = '2026-12-16T12:34:34.167Z';
+ raw.prepare('UPDATE cache SET value=? WHERE key=?').run(JSON.stringify({status: 'accepted', leadId, at: sentAt, message, messageId: 'sms-1'}), receipt);
+ const [change] = await drainDirty(db);
+ assert.equal(change.revision, initial.revision + 1);
+ thread = await readThread(db, leadId);
+ assert.deepEqual(thread.messages[1].staffSms, [{status: 'accepted', at: sentAt, message}]);
+ assert.equal(thread.conversation.activityAt, at);
+ assert.equal((await loadLeadConversation(db, leadId)).messages[1].staffSms, undefined);
+ assert.equal(JSON.stringify(await listInbox(db)).includes(question), false);
 });
 
 test('two dashboards, a reconnect, and an expired cursor see the same conversation', async () => {

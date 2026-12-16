@@ -56,7 +56,9 @@ test('a confirmed reply calls HighLevel once and uses only the configured staff 
   type: 'SMS', contactId, toNumber: phone, fromNumber: fromPhone, status: 'pending',
   message: `Lux Yelp: Please check and reply. ${job.staffQuestion}\n${conversationUrl}`,
  }}]);
- assert.deepEqual(db.records(), [{status: 'accepted', at: job.sentAt, messageId: 'sms-1'}]);
+ const [{at, ...receipt}] = db.records();
+ assert.ok(Number.isFinite(Date.parse(at)));
+ assert.deepEqual(receipt, {status: 'accepted', leadId: job.leadId, message: posts[0].body.message, messageId: 'sms-1'});
 });
 
 test('only a bounded question and trusted Yelp link are included in the text', async t => {
@@ -122,9 +124,9 @@ test('provider failure and missing receipts are recorded without a second send',
   assert.equal((await sendStaffSms(options)).status, 'duplicate');
   assert.equal(posts, 1);
  }
- assert.deepEqual(db.records(), [
-  {status: 'failed', at: job.sentAt, httpStatus: 403},
-  {status: 'uncertain', at: job.sentAt, httpStatus: 503},
-  {status: 'uncertain', at: job.sentAt},
+ assert.deepEqual(db.records().map(({status, httpStatus}) => ({status, httpStatus})), [
+  {status: 'failed', httpStatus: 403},
+  {status: 'uncertain', httpStatus: 503},
+  {status: 'uncertain', httpStatus: undefined},
  ]);
 });
